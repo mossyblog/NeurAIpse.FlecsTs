@@ -49,6 +49,24 @@ const driverStates = new Set([
 const registryFilePattern = /\/ecs\/registry(?:\.d)?\.ts$/;
 const internalIds = new Set(["ChildOf", "IsA"]);
 
+/** Vocabulary names owned by FlecsTs security slice that host adapters must not embed literally. */
+export const securityFeatureNames = Object.freeze([
+  "Subject",
+  "Role",
+  "Cohort",
+  "Permission",
+  "Receives",
+  "Assigns",
+  "Grants",
+  "Delegates",
+  "Root",
+  "System",
+  "Holds",
+  "Container",
+  "AccessRule",
+  "AppliesTo",
+]);
+
 function collectFeatureNames(program, root, options) {
   const relative = (file) => path.relative(root, file).split(path.sep).join("/");
   const checker = program.getTypeChecker();
@@ -275,14 +293,7 @@ export function createEcsBoundaryRule(ruleOptions = {}) {
     ruleOptions.root ?? path.resolve(import.meta.dirname, "..");
   const tsconfigPath =
     ruleOptions.tsconfigPath ?? path.join(root, "tsconfig.json");
-  const config = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
-  const { options, fileNames } = ts.parseJsonConfigFileContent(
-    config.config,
-    ts.sys,
-    root,
-  );
   const relative = (file) => path.relative(root, file).split(path.sep).join("/");
-  const program = ts.createProgram(fileNames, options);
 
   const adapterDirs = ruleOptions.adapterDirs ?? ["src/postgres/"];
   const runtimeDirs = ruleOptions.runtimeDirs ?? ["src/ecs/"];
@@ -305,34 +316,61 @@ export function createEcsBoundaryRule(ruleOptions = {}) {
     ruleOptions.forbiddenLocalRoots ??
     /^(?:dist|dist-test|evaluation|examples|fixtures|lint|tests)\//;
   const browserDirs = ruleOptions.browserDirs ?? [];
+  const compositionBindingPattern =
+    ruleOptions.compositionBindingPattern ?? /(?:postgres|\bpg\b)/;
   const stateBoundary = createStateBoundary(ruleOptions.stateBoundary);
   const usesUnapprovedRelation = createUsesUnapprovedRelation(
     ruleOptions.isAllowedRelation ?? isApplicationRelation,
   );
 
-  const featureNames = collectFeatureNames(program, root, {
-    vocabularyFile: ruleOptions.vocabularyFile ?? "src/vocabulary/security.ts",
-    vocabularyExport:
-      ruleOptions.vocabularyExport === undefined
-        ? "securityVocabulary"
-        : ruleOptions.vocabularyExport,
-    seedFeatureNames: ruleOptions.seedFeatureNames,
-    scanFilePattern: ruleOptions.scanFilePattern,
-    runtimeDirs,
-  });
+  let runtimeState;
 
-  const featureName = (value) =>
-    !internalIds.has(value) &&
-    (featureNames.has(value) ||
-      (/^[A-Za-z][A-Za-z0-9]*(\.[A-Za-z][A-Za-z0-9]*)+$/.test(value) &&
-        featureNames.has(value.split(".").at(-1))));
+  function init() {
+    if (runtimeState) {
+      return runtimeState;
+    }
 
-  const hasFeatureVocabulary = (tokens) =>
-    tokens.some(
-      ({ kind, value }) =>
-        ["string", "identifier", "body", "encoded"].includes(kind) &&
-        featureName(value),
+    const config = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
+    const { options, fileNames } = ts.parseJsonConfigFileContent(
+      config.config,
+      ts.sys,
+      root,
     );
+    const program = ts.createProgram(fileNames, options);
+    const featureNames = collectFeatureNames(program, root, {
+      vocabularyFile: ruleOptions.vocabularyFile ?? "src/vocabulary/security.ts",
+      vocabularyExport:
+        ruleOptions.vocabularyExport === undefined
+          ? "securityVocabulary"
+          : ruleOptions.vocabularyExport,
+      seedFeatureNames: ruleOptions.seedFeatureNames,
+      scanFilePattern: ruleOptions.scanFilePattern,
+      runtimeDirs,
+    });
+
+    const featureName = (value) =>
+      !internalIds.has(value) &&
+      (featureNames.has(value) ||
+        (/^[A-Za-z][A-Za-z0-9]*(\.[A-Za-z][A-Za-z0-9]*)+$/.test(value) &&
+          featureNames.has(value.split(".").at(-1))));
+
+    const hasFeatureVocabulary = (tokens) =>
+      tokens.some(
+        ({ kind, value }) =>
+          ["string", "identifier", "body", "encoded"].includes(kind) &&
+          featureName(value),
+      );
+
+    runtimeState = {
+      options,
+      featureName,
+      hasFeatureVocabulary,
+    };
+    return runtimeState;
+  }
+
+  const featureName = (value) => init().featureName(value);
+  const hasFeatureVocabulary = (tokens) => init().hasFeatureVocabulary(tokens);
 
   function dependencyFor(context, file, adapter, composition, report) {
     const runtime = runtimeDirs.some((dir) => file.startsWith(dir));
@@ -356,7 +394,7 @@ export function createEcsBoundaryRule(ruleOptions = {}) {
       const resolved = ts.resolveModuleName(
         name,
         context.filename,
-        options,
+        init().options,
         ts.sys,
       ).resolvedModule;
       const relativeImport = name.startsWith(".") || path.isAbsolute(name);
@@ -510,7 +548,7 @@ export function createEcsBoundaryRule(ruleOptions = {}) {
         if (
           composition &&
           (driver.test(n.source.value) ||
-            /(?:postgres|\bpg\b)/.test(n.source.value))
+            compositionBindingPattern.test(n.source.value))
         ) {
           for (const specifier of n.specifiers) {
             adapterBindings.add(specifier.local.name);
@@ -795,6 +833,7 @@ export function createEcsBoundaryRule(ruleOptions = {}) {
       },
     },
     create(context) {
+      init();
       const file = relative(context.filename);
       const adapter = adapterDirs.some((dir) => file.startsWith(dir));
       const composition = compositionFiles.has(file);

@@ -185,8 +185,20 @@ export function createModuleBoundaryRule(ruleOptions = {}) {
   const relative = (file) => path.relative(root, file).split(path.sep).join("/");
   const tsconfigPath =
     ruleOptions.tsconfigPath ?? path.join(root, "tsconfig.json");
-  const config = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
-  const { options } = ts.parseJsonConfigFileContent(config.config, ts.sys, root);
+  let compilerOptions;
+
+  function getCompilerOptions() {
+    if (!compilerOptions) {
+      const config = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
+      compilerOptions = ts.parseJsonConfigFileContent(
+        config.config,
+        ts.sys,
+        root,
+      ).options;
+    }
+
+    return compilerOptions;
+  }
 
   const singleSliceDirs = ruleOptions.singleSliceDirs ?? ["src/security/"];
   const groupedSliceDirs = ruleOptions.groupedSliceDirs ?? ["modules/"];
@@ -219,7 +231,7 @@ export function createModuleBoundaryRule(ruleOptions = {}) {
     const resolved = ts.resolveModuleName(
       value,
       filename,
-      options,
+      getCompilerOptions(),
       ts.sys,
     ).resolvedModule;
     const target = resolved

@@ -1,5 +1,9 @@
 export { default as ecsVocabulary } from "./ecs-vocabulary.mjs";
-export { default as ecsBoundary, createEcsBoundaryRule } from "./ecs-boundary.mjs";
+export {
+  default as ecsBoundary,
+  createEcsBoundaryRule,
+  securityFeatureNames,
+} from "./ecs-boundary.mjs";
 export {
   default as moduleBoundary,
   createModuleBoundaryRule,
