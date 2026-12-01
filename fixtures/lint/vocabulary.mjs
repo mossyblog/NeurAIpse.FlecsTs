@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { ESLint } from "eslint";
 
+// eslint.lintText requires watch-program mode under CI=true so @typescript-eslint parses in-memory snippets instead of on-disk files.
+process.env.TSESTREE_SINGLE_RUN = "false";
+
 const eslint = new ESLint();
 const filePath = "src/security/data.ts";
 const rule = "architecture/ecs-vocabulary";

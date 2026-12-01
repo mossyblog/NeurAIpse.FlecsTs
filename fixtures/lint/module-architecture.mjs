@@ -4,6 +4,9 @@ import { ESLint } from "eslint";
 import ts from "typescript";
 import { moduleApi, platformApi } from "../../lint/module-boundary.mjs";
 
+// eslint.lintText requires watch-program mode under CI=true so @typescript-eslint parses in-memory snippets instead of on-disk files.
+process.env.TSESTREE_SINGLE_RUN = "false";
+
 const eslint = new ESLint();
 
 /**
