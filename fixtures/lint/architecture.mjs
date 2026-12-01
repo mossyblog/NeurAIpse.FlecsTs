@@ -73,10 +73,15 @@ for (const [filePath, code, rule] of cases) {
   assert.ok(result);
 
   if (rule) {
-    assert.ok(
-      result.messages.some((message) => message.ruleId === rule),
-      `${rule} must reject ${code} (got: ${JSON.stringify(result.messages)})`,
-    );
+    if (!result.messages.some((message) => message.ruleId === rule)) {
+      const ignored = await eslint.isPathIgnored(filePath);
+      const config = await eslint
+        .calculateConfigForFile(filePath)
+        .catch((error) => ({ error: String(error) }));
+      assert.fail(
+        `${rule} must reject ${code} (cwd=${process.cwd()}, ignored=${ignored}, file=${result.filePath}, rules=${Object.keys(config?.rules ?? {}).join(",")}, nri=${JSON.stringify(config?.rules?.["no-restricted-imports"])}, messages=${JSON.stringify(result.messages)}, suppressed=${JSON.stringify(result.suppressedMessages)})`,
+      );
+    }
   } else {
     assert.ok(
       !result.messages.some((message) =>
