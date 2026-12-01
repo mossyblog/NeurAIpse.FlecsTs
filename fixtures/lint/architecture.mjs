@@ -75,7 +75,7 @@ for (const [filePath, code, rule] of cases) {
   if (rule) {
     assert.ok(
       result.messages.some((message) => message.ruleId === rule),
-      `${rule} must reject ${code}`,
+      `${rule} must reject ${code} (got: ${JSON.stringify(result.messages)})`,
     );
   } else {
     assert.ok(
