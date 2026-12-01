@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { applyMigration, listMigrations, readMigration } from "./migration-sql";
-import { after, test } from "node:test";
+import { after, before, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { Pool, type PoolClient } from "pg";
 import { z } from "zod";
 import { postgresAdapter } from "../src/postgres";
@@ -55,6 +56,10 @@ const largeBlob = "u".repeat(5_120);
 const legacyInputHash = createHash("sha256").update("null").digest("hex");
 let upgradedPromise: Promise<Upgraded> | undefined;
 let cleanup: (() => Promise<void>) | undefined;
+
+before(async () => {
+  await upgradedDatabase();
+});
 
 after(async () => {
   await cleanup?.();
@@ -131,8 +136,24 @@ function upgradedDatabase(): Promise<Upgraded> {
     });
 
     cleanup = async () => {
+      upgradeRuntime.on("error", () => undefined);
+      upgradeAdmin.on("error", () => undefined);
       await upgradeRuntime.end();
       await upgradeAdmin.end();
+
+      for (let attempt = 0; attempt < 40; attempt++) {
+        const { rowCount } = await adminRoot.query(
+          "SELECT 1 FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
+          [dbName],
+        );
+
+        if ((rowCount ?? 0) === 0) {
+          break;
+        }
+
+        await delay(25);
+      }
+
       await adminRoot.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
       await adminRoot.end();
     };
