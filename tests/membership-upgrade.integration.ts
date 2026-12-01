@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { after, test } from "node:test";
+import { after, before, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { Pool, type PoolClient } from "pg";
 import { securityVocabulary } from "../src/vocabulary/security";
 import { applyMigration, listMigrations, readMigration } from "./migration-sql";
@@ -56,6 +57,10 @@ type Upgraded = Readonly<{
 let upgraded: Promise<Upgraded> | undefined;
 let cleanup: (() => Promise<void>) | undefined;
 
+before(async () => {
+  await upgradedDatabase();
+});
+
 after(async () => {
   await cleanup?.();
 });
@@ -80,8 +85,24 @@ function upgradedDatabase(): Promise<Upgraded> {
     });
 
     cleanup = async () => {
+      runtime.on("error", () => undefined);
+      admin.on("error", () => undefined);
       await runtime.end();
       await admin.end();
+
+      for (let attempt = 0; attempt < 40; attempt++) {
+        const { rowCount } = await root.query(
+          "SELECT 1 FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
+          [dbName],
+        );
+
+        if ((rowCount ?? 0) === 0) {
+          break;
+        }
+
+        await delay(25);
+      }
+
       await root.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
       await root.end();
     };
