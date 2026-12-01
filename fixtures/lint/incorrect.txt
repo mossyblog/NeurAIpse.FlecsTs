@@ -1,0 +1,11 @@
+declare function save(): Promise<void>;
+declare function onEvent(callback: () => void): void;
+declare const ready: boolean;
+save();
+onEvent(async () => { await save(); });
+if (ready) save();
+if (ready) { save(); }
+if (ready) {
+  console.log("ready");
+}
+console.log("done");

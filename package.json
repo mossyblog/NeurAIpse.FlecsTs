@@ -1,0 +1,145 @@
+{
+  "name": "@mossyblog/flecs-ts",
+  "version": "0.1.0",
+  "private": false,
+  "description": "Standalone TypeScript ECS runtime, PostgreSQL storage adapter, migrations, neutral contracts, and RBAC security module.",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mossyblog/NeurAIpse.FlecsTs.git"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "require": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./contracts": {
+      "types": "./dist/contracts/index.d.ts",
+      "require": "./dist/contracts/index.js",
+      "default": "./dist/contracts/index.js"
+    },
+    "./contracts/core": {
+      "types": "./dist/contracts/core.d.ts",
+      "require": "./dist/contracts/core.js",
+      "default": "./dist/contracts/core.js"
+    },
+    "./contracts/security": {
+      "types": "./dist/contracts/security-index.d.ts",
+      "require": "./dist/contracts/security-index.js",
+      "default": "./dist/contracts/security-index.js"
+    },
+    "./rules": {
+      "types": "./dist/rules/index.d.ts",
+      "require": "./dist/rules/index.js",
+      "default": "./dist/rules/index.js"
+    },
+    "./http": {
+      "types": "./dist/http/index.d.ts",
+      "require": "./dist/http/index.js",
+      "default": "./dist/http/index.js"
+    },
+    "./security": {
+      "types": "./dist/security-entry.d.ts",
+      "require": "./dist/security-entry.js",
+      "default": "./dist/security-entry.js"
+    },
+    "./security/cli": {
+      "types": "./dist/cli/index.d.ts",
+      "require": "./dist/cli/index.js",
+      "default": "./dist/cli/index.js"
+    },
+    "./postgres": {
+      "types": "./dist/postgres/index.d.ts",
+      "require": "./dist/postgres/index.js",
+      "default": "./dist/postgres/index.js"
+    },
+    "./migrations": {
+      "types": "./dist/migrations/index.d.ts",
+      "require": "./dist/migrations/index.js",
+      "default": "./dist/migrations/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "require": "./dist/testing/index.js",
+      "default": "./dist/testing/index.js"
+    },
+    "./testing/postgres": {
+      "types": "./dist/testing/postgres.d.ts",
+      "require": "./dist/testing/postgres.js",
+      "default": "./dist/testing/postgres.js"
+    },
+    "./lint": "./lint/index.mjs"
+  },
+  "typesVersions": {
+    "*": {
+      "contracts": [
+        "dist/contracts/index.d.ts"
+      ],
+      "contracts/core": [
+        "dist/contracts/core.d.ts"
+      ],
+      "contracts/security": [
+        "dist/contracts/security-index.d.ts"
+      ],
+      "rules": [
+        "dist/rules/index.d.ts"
+      ],
+      "http": [
+        "dist/http/index.d.ts"
+      ],
+      "security": [
+        "dist/security-entry.d.ts"
+      ],
+      "security/cli": [
+        "dist/cli/index.d.ts"
+      ],
+      "postgres": [
+        "dist/postgres/index.d.ts"
+      ],
+      "migrations": [
+        "dist/migrations/index.d.ts"
+      ],
+      "testing": [
+        "dist/testing/index.d.ts"
+      ],
+      "testing/postgres": [
+        "dist/testing/postgres.d.ts"
+      ]
+    }
+  },
+  "files": [
+    "dist",
+    "migrations",
+    "lint",
+    "README.md"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "build:tests": "tsc -p tsconfig.json",
+    "lint": "eslint \"**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}\" && node fixtures/lint/architecture.mjs && node fixtures/lint/module-architecture.mjs && node fixtures/lint/vocabulary.mjs && node fixtures/lint/migrations.mjs && node fixtures/lint/test-headers.mjs",
+    "test:unit": "node --test --test-concurrency=1 dist-test/tests/*.test.js",
+    "test": "npm run lint && npm run typecheck && npm run build && npm run build:tests && npm run test:unit",
+    "test:postgres": "npm run build && npm run build:tests && node --test --test-concurrency=1 dist-test/tests/*.integration.js",
+    "format": "prettier --write \"{src,tests}/**/*.ts\" package.json tsconfig.json tsconfig.build.json eslint.config.mjs",
+    "format:check": "prettier --check \"{src,tests}/**/*.ts\" package.json tsconfig.json tsconfig.build.json eslint.config.mjs",
+    "prepack": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && npm run build"
+  },
+  "dependencies": {
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.15",
+    "@types/pg": "^8.23.1",
+    "eslint": "9.39.1",
+    "prettier": "3.6.2",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.48.1"
+  }
+}
