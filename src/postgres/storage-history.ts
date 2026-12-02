@@ -35,7 +35,7 @@ const recordHistorySql = `WITH incoming AS (
          i.ordinal,
          coalesce((
            SELECT max(h.sequence)
-           FROM jarvis.entity_history h
+           FROM flecs.entity_history h
            WHERE h.tenant_id=$1 AND h.entity_id=i.entity_id
          ), 0)
          + row_number() OVER (
@@ -43,7 +43,7 @@ const recordHistorySql = `WITH incoming AS (
          ) AS seq
        FROM incoming i
      )
-     INSERT INTO jarvis.entity_history (
+     INSERT INTO flecs.entity_history (
        tenant_id, entity_id, tx_id, actor_id, command, sequence, ops, snapshot
      )
      SELECT
@@ -66,12 +66,12 @@ const recordHistorySql = `WITH incoming AS (
            'archivedAt', e.archived_at,
            'tags', coalesce((
              SELECT jsonb_agg(t.name ORDER BY t.name COLLATE "C")
-             FROM jarvis.tags t
+             FROM flecs.tags t
              WHERE t.tenant_id=$1 AND t.entity_id=n.entity_id
            ), '[]'::jsonb),
            'components', coalesce((
              SELECT jsonb_object_agg(comp.name, comp.value)
-             FROM jarvis.components comp
+             FROM flecs.components comp
              WHERE comp.tenant_id=$1 AND comp.entity_id=n.entity_id
            ), '{}'::jsonb),
            'edges', coalesce((
@@ -80,8 +80,8 @@ const recordHistorySql = `WITH incoming AS (
                SELECT
                  ed.relationship,
                  jsonb_agg(ed.target ORDER BY ${creationOrder("target")}) AS targets
-               FROM jarvis.edges ed
-               JOIN jarvis.entities target
+               FROM flecs.edges ed
+               JOIN flecs.entities target
                  ON target.tenant_id=ed.tenant_id AND target.id=ed.target
                WHERE ed.tenant_id=$1 AND ed.source=n.entity_id
                GROUP BY ed.relationship
@@ -91,7 +91,7 @@ const recordHistorySql = `WITH incoming AS (
          ELSE NULL
        END
      FROM numbered n
-     LEFT JOIN jarvis.entities e
+     LEFT JOIN flecs.entities e
        ON e.tenant_id=$1 AND e.id=n.entity_id
      ORDER BY n.entity_id, n.seq`;
 
@@ -155,7 +155,7 @@ async function readHistory(
        ops,
        snapshot,
        created_at::text AS "createdAt"
-     FROM jarvis.entity_history
+     FROM flecs.entity_history
      WHERE tenant_id=$1 AND entity_id=$2${seqFilter}
      ORDER BY sequence DESC
      LIMIT $${args.length + 1}`,

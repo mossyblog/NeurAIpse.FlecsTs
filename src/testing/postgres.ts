@@ -15,6 +15,11 @@ import {
   postgresAdapter,
   type PostgresExtensionFactory,
 } from "../postgres/index";
+import {
+  resolvePostgresSchema,
+  rewriteSchemaSql,
+  type PostgresSchemaConfig,
+} from "../postgres/schema";
 import { bindTestWorld } from "./world";
 import type { TestHttpOptions, TestWorld } from "./world";
 
@@ -32,10 +37,12 @@ export type PostgresTestEngineOptions = Readonly<{
   actors: Readonly<Record<string, readonly string[]>>;
   /** Feature flags enabled for the tenant. */
   features: readonly string[];
-  /** The non-owner runtime role's URL; defaults to `JARVIS_RUNTIME_URL`. */
+  /** The non-owner runtime role's URL; defaults to `FLECS_RUNTIME_URL`. */
   runtimeUrl?: string;
-  /** An owner URL used only to seed and to change state the runtime role cannot; defaults to `JARVIS_ADMIN_URL`. */
+  /** An owner URL used only to seed and to change state the runtime role cannot; defaults to `FLECS_ADMIN_URL`. */
   adminUrl?: string;
+  /** Optional PostgreSQL schema, role, GUC prefix, and refusal SQLSTATE overrides. */
+  db?: PostgresSchemaConfig;
   http?: TestHttpOptions;
   /** Wrap the Postgres storage the engine runs over, to observe or intercept what the engine hands it. */
   wrapStorage?: (storage: PolicyStorage) => PolicyStorage;
@@ -62,21 +69,24 @@ export type PostgresTestEngine = TestWorld &
 export async function createPostgresTestEngine(
   options: PostgresTestEngineOptions,
 ): Promise<PostgresTestEngine> {
-  const runtimeUrl = options.runtimeUrl ?? process.env.JARVIS_RUNTIME_URL;
-  const adminUrl = options.adminUrl ?? process.env.JARVIS_ADMIN_URL;
+  const runtimeUrl = options.runtimeUrl ?? process.env.FLECS_RUNTIME_URL;
+  const adminUrl = options.adminUrl ?? process.env.FLECS_ADMIN_URL;
 
   if (!runtimeUrl || !adminUrl) {
     throw new InvariantError(
-      "createPostgresTestEngine needs runtimeUrl and adminUrl (or JARVIS_RUNTIME_URL and JARVIS_ADMIN_URL)",
+      "createPostgresTestEngine needs runtimeUrl and adminUrl (or FLECS_RUNTIME_URL and FLECS_ADMIN_URL)",
     );
   }
 
+  const resolved = resolvePostgresSchema(options.db);
   const tenant = randomUUID();
   const ids = Object.fromEntries(
     Object.keys(options.actors).map((name) => [name, randomUUID()]),
   );
   const admin = new Pool({ connectionString: adminUrl });
   const runtime = new Pool({ connectionString: runtimeUrl });
+  const queryAdmin = (sql: string, values: unknown[]) =>
+    admin.query(rewriteSchemaSql(sql, resolved), values);
 
   const end = async () => {
     await runtime.end();
@@ -85,7 +95,7 @@ export async function createPostgresTestEngine(
 
   try {
     for (const [name, permissions] of Object.entries(options.actors)) {
-      await admin.query("INSERT INTO jarvis.memberships VALUES ($1,$2,$3)", [
+      await queryAdmin("INSERT INTO flecs.memberships VALUES ($1,$2,$3)", [
         tenant,
         ids[name],
         [...permissions],
@@ -93,7 +103,7 @@ export async function createPostgresTestEngine(
     }
 
     for (const feature of options.features) {
-      await admin.query("INSERT INTO jarvis.features VALUES ($1,$2,true)", [
+      await queryAdmin("INSERT INTO flecs.features VALUES ($1,$2,true)", [
         tenant,
         feature,
       ]);
@@ -104,6 +114,7 @@ export async function createPostgresTestEngine(
       verifyIdentity: async (credential) =>
         Object.hasOwn(ids, credential) ? (ids[credential] ?? null) : null,
       extensions: options.extensions,
+      ...(options.db ? { db: options.db } : {}),
     });
     const engine = createEcsEngine({
       storage: options.wrapStorage ? options.wrapStorage(storage) : storage,
@@ -116,8 +127,8 @@ export async function createPostgresTestEngine(
       ...bindTestWorld(engine, tenant, ids, options.http),
       admin,
       async setFeature(feature: string, enabled: boolean) {
-        await admin.query(
-          "INSERT INTO jarvis.features VALUES ($1,$2,$3) ON CONFLICT (tenant_id, name) DO UPDATE SET enabled=EXCLUDED.enabled",
+        await queryAdmin(
+          "INSERT INTO flecs.features VALUES ($1,$2,$3) ON CONFLICT (tenant_id, name) DO UPDATE SET enabled=EXCLUDED.enabled",
           [tenant, feature, enabled],
         );
       },

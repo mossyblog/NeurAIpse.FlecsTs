@@ -35,7 +35,7 @@ const rawReactivate = (world: SubjectsWorld, as: string, name: string) =>
       ).id,
   );
 
-/** Ways a suspended `member` can hold more than the administrator's ceiling (invoice.read, invoice.save, invoice.void, security.suspend, security.preview) allows. */
+/** Ways a suspended `member` can hold more than the administrator's ceiling (docs.read, docs.save, docs.archive, security.suspend, security.preview) allows. */
 const aboveTheCeiling: Readonly<
   Record<string, (world: SubjectsWorld) => Promise<void>>
 > = {
@@ -142,7 +142,7 @@ void test("the guard refuses a raw reactivation the administrator may not make",
   await receive(
     inside,
     "member",
-    await plantRole(inside, "narrow", ["invoice.read"]),
+    await plantRole(inside, "narrow", ["docs.read"]),
   );
   await rawReactivate(inside, "admin", "member");
   assert.equal(
@@ -186,9 +186,9 @@ void test("a delegated administrator brings back a Subject inside its ceiling", 
   await receive(
     world,
     "member",
-    await plantRole(world, "narrow", ["invoice.read"]),
+    await plantRole(world, "narrow", ["docs.read"]),
   );
-  await attach(world, "member", "holds", "invoice.save");
+  await attach(world, "member", "holds", "docs.save");
   await shapeCohort(world, {
     rules: department("Sales"),
     members: ["member"],

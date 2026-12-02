@@ -1,35 +1,79 @@
-# Seeding the first Superuser
+# Bootstrapping a Tenant's First Superuser (`@mossyblog/flecs-ts/security/cli`)
 
-`npm run security:seed` gives one tenant its first **Superuser**: the user who can create other users and grant them
-roles, direct permissions and delegation ceilings. It is the only way to start a tenant's security module, and it is
-deliberately not part of the running API. Design of record: `docs/specs/security-module.md` §5.4, decisions D-2 and
-D-50 to D-54.
+`@mossyblog/flecs-ts/security/cli` provides a fail-closed, crash-safe bootstrap mechanism to grant an initial tenant its first **Superuser** — the seed actor allowed to manage Subjects, Roles, Cohorts, Holds, and Delegation Ceilings over the security HTTP routes ([docs/specs/security-module.md](specs/security-module.md)).
 
-## Who runs it, and what it needs
+Because nothing exposed over public HTTP routes is permitted to mint the first Superuser in an unseeded tenant, seeding runs out-of-band using privileged admin database credentials alongside the restricted runtime role.
 
-The **operator**: whoever holds the deployment's admin database credential. The API never holds it, so nothing
-reachable over HTTP can do what this command does.
+## Programmatic & CLI Integration
 
-| Needed                  | Where                                                                                                                        |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `JARVIS_ADMIN_URL`      | Environment. The admin role (the one that applied the migrations). Required; the seed never falls back to the runtime role.  |
-| `JARVIS_RUNTIME_URL`    | Environment. The restricted `jarvis_runtime` role, the same URL the API uses. The seed's ECS work runs as this role.         |
-| `--tenant <uuid>`       | The tenant to seed.                                                                                                          |
-| `--actor <uuid>`        | The id the identity provider returns for the person who becomes the Superuser. Not an email: Jarvis keys users by actor id.  |
-| `--name <text>`         | Optional display name of that user (1 to 200 characters, default `Superuser`).                                               |
-| `--recover`             | Optional: assert that the tenant has **no** Superuser (see "Recovery").                                                      |
-| migration `20261122010000_security_membership_provisioning.sql` | Applied. The seed reads `jarvis.security_superuser_actors()`, which that migration adds. |
+Host applications compose their own slices (including `securitySlice` from `@mossyblog/flecs-ts/security`) and pass a `SecurityEngineBuilder` callback (`(pool, verifyIdentity, db?) => EcsEngine`) so the CLI runs `security.bootstrap.tryGenerateSeed` against the full application engine:
 
-Keep both URLs out of shell history and logs. The seed never prints them.
+### CLI Wrapper in a Host Application
 
-```sh
-export JARVIS_ADMIN_URL='postgres://<admin role>:<password>@<host>:5432/<database>'
-export JARVIS_RUNTIME_URL='postgres://jarvis_runtime:<password>@<host>:5432/<database>'
-npm run security:seed -- --tenant 3f1c0a52-8d7e-4b0e-9a55-1b3f5d9c7e21 --actor 7bd6208f-4a8c-498a-b906-f6a43b282985 --name "Scott Owner"
+```ts
+// bin/security-seed.ts
+import { runSeedCli, type SecurityEngineBuilder } from "@mossyblog/flecs-ts/security/cli";
+import { buildMyAppEngine } from "../src/engine";
+
+const buildEngine: SecurityEngineBuilder = (pool, verifyIdentity, db) =>
+  buildMyAppEngine(pool, verifyIdentity, db);
+
+process.exitCode = await runSeedCli(
+  process.argv.slice(2),
+  process.env,
+  { log: (line) => console.log(line), error: (line) => console.error(line) },
+  buildEngine,
+);
 ```
 
-`npm run security:seed` compiles first (`tsc`) and then runs `dist/examples/security-seed.js`; the `--` is npm's, and
-everything after it is the seed's. A successful first run prints the four changes it made:
+### Programmatic Invocation
+
+```ts
+import { seedSecurity } from "@mossyblog/flecs-ts/security/cli";
+
+const report = await seedSecurity(
+  {
+    tenant: "3f1c0a52-8d7e-4b0e-9a55-1b3f5d9c7e21",
+    actor: "7bd6208f-4a8c-498a-b906-f6a43b282985",
+    name: "Initial Owner",
+    recover: false,
+    // Optional: target a custom schema/role/GUC prefix (see README.md)
+    // db: { schema: "acme", runtimeRole: "acme_runtime", gucPrefix: "acme" },
+  },
+  {
+    adminUrl: process.env.FLECS_ADMIN_URL!,
+    runtimeUrl: process.env.FLECS_RUNTIME_URL!,
+  },
+  buildMyAppEngine,
+);
+```
+
+Omit `buildEngine` to use `defaultSecurityEngine`, which composes `securitySlice` with `securityVocabulary` alone and forwards `db` to `postgresAdapter`.
+
+## Environment & Flags (`runSeedCli`)
+
+| Requirement / Option | Source | Purpose |
+| --- | --- | --- |
+| `FLECS_ADMIN_URL` | Environment | Privileged Postgres role able to write `flecs.memberships` / `flecs.features` and execute `flecs.security_superuser_actors()`. Never falls back to runtime. |
+| `FLECS_RUNTIME_URL` | Environment | Restricted `flecs_runtime` URL (`NOSUPERUSER`, `NOBYPASSRLS`, validated via `openRuntimePool`). |
+| `--tenant <uuid>` | CLI arg (required) | Target tenant UUID. |
+| `--actor <uuid>` | CLI arg (required) | External identity actor UUID to appoint as Superuser. |
+| `--name <text>` | CLI arg (optional) | Display label for the Subject (1–200 chars, default `"Superuser"`). |
+| `--recover` | CLI flag (optional) | Explicitly assert the tenant has zero active Superusers before recreating/restoring a Superuser Subject. |
+| `--schema <name>` | CLI arg (optional) | Override the target PostgreSQL schema (`db.schema`, default `"flecs"`). |
+| `--runtime-role <name>` | CLI arg (optional) | Override the restricted runtime role (`db.runtimeRole`, default `"flecs_runtime"`). |
+| `--guc-prefix <name>` | CLI arg (optional) | Override the GUC prefix (`db.gucPrefix`, defaults to `--schema` or `"flecs"`). |
+| Migration `001_flecs_core.sql` | Database | Must be applied (`<schema>.security_superuser_actors()` is required). |
+
+Example CLI invocation:
+
+```sh
+export FLECS_ADMIN_URL='postgres://<admin role>:<password>@<host>:5432/<database>'
+export FLECS_RUNTIME_URL='postgres://flecs_runtime:<password>@<host>:5432/<database>'
+node dist/bin/security-seed.js --tenant 3f1c0a52-8d7e-4b0e-9a55-1b3f5d9c7e21 --actor 7bd6208f-4a8c-498a-b906-f6a43b282985 --name "Initial Owner"
+```
+
+Expected output on first run:
 
 ```text
 changed: enabled feature security.enabled
@@ -39,141 +83,67 @@ changed: replaced membership {security.bootstrap} with {security.managed}: the c
 security:seed seeded (tenant 3f1c0a52-8d7e-4b0e-9a55-1b3f5d9c7e21)
 ```
 
-### Exit codes
+Supply each flag at most once; repeated flags, `--force`, `--security-only`, or invalid PostgreSQL identifiers on `--schema`/`--runtime-role`/`--guc-prefix` fail immediately with exit code `2`.
 
-| Code | Meaning                                                                                                                                                       |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0    | `seeded`, `resumed` (a crashed run was finished) or `already-seeded` (nothing changed).                                                                       |
-| 1    | A refusal or a failure after the database was looked at. The message says why and what, if anything, changed.                                                 |
-| 2    | A wrong invocation or environment, found **before any connection** is made: no `JARVIS_ADMIN_URL`, malformed ids, an unknown option, both URLs naming one role. |
+### Custom Schema & Role Mapping (`db?: PostgresSchemaConfig`)
 
-Supply each flag at most once. Repeated flags are usage errors (exit 2).
+If your database deploys FlecsTs under a custom schema or role name (see [README.md](../README.md#custom-postgresql-schema-and-role-mapping)), pass `--schema`, `--runtime-role`, and `--guc-prefix` on the CLI, pass `db?: PostgresSchemaConfig` via `SeedOptions` / `runSeedCli(..., db)`, and forward `db` inside your `SecurityEngineBuilder` to `postgresAdapter({ pool, verifyIdentity, db })`. CLI flags override matching properties on a programmatic `db` object passed to `runSeedCli`.
 
-## What it does
+### Exit Codes
 
-One process, three separate commits, under one session-level advisory lock per tenant (so two seeds queue, and a killed
-process releases it):
+| Code | Meaning |
+| --- | --- |
+| `0` | `seeded`, `resumed` (finished a partially completed run), or `already-seeded` (tenant already has a Superuser). |
+| `1` | Refusal or database/engine failure after connecting (no partial bootstrap capability left on refusal unless Superuser status cannot be ruled out). |
+| `2` | Invalid arguments or missing/identical database URLs detected before connecting. |
 
-1. **Admin:** give `--actor` the one-use capability, the membership `{security.bootstrap}`. If `security.enabled` has no
-   row it is inserted as enabled; an explicit `false` is **never flipped**.
-2. **Runtime role:** use `security.bootstrap.tryGenerateSeed(context, plan, key)` on the feature from `buildApplicationEngine`. The receipt command is `security.bootstrap`. A verifier inside
-   the process knows one random credential and answers it with `--actor`; the adapter accepts only contexts it issued
-   through that, so there is no way to reach the command from outside. The command first makes sure the four path segments
-   `Security`, `Security::Subject`, `Security::Role` and `Security::Permission` exist, are live and carry the `Container` tag
-   (`ensureSecurityContainers`: a command of another module can then neither archive, rename nor put an entity under them),
-   then creates `Security::Root`, the system
-   role `Superuser` and `--actor`'s Subject (state `active`, version 0) with a permanent `Receives` edge, under a lock on
-   the Root. `entity_history` records the command `security.bootstrap` with `--actor`.
-3. **Admin:** compare-and-set the membership from exactly `{security.bootstrap}` to `{security.managed}`, only while the
-   database lists the actor as a Superuser. The capability is spent: it exists nowhere afterwards.
+## Three-Step Protocol & Crash Recovery
 
-Before step 1 the seed reads the tenant, and **it decides from that and nothing else**:
+Under a session-level PostgreSQL advisory lock (`hashtextextended('<gucPrefix>.security.seed:<tenant>', 0)`, default `'flecs.security.seed:<tenant>'`, 60s timeout), the seed executes three separate transactions:
 
-| Active Superusers in the tenant   | `--actor`'s membership                    | The seed                                                                                              |
-| --------------------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| none                              | absent, `{}` or exactly `{security.bootstrap}` | runs steps 1 to 3                                                                                |
-| none                              | anything else                             | **refuses** (exit 1): it never overwrites an existing member's permissions                            |
-| `--actor` is the only one         | exactly `{security.bootstrap}`            | **finishes** step 3 only (`resumed`): a run was killed between steps 2 and 3                          |
-| one or more, none as in the row above | any                                   | **no-op**, exit 0 (`already-seeded`), no write at all; a stale `{security.bootstrap}` row is reported as a warning |
+1. **Admin capability grant:** Ensures `security.enabled` exists (`enabled = true` if missing; explicit `false` is never overwritten) and grants `--actor` the temporary membership `{security.bootstrap}`.
+2. **Runtime ECS bootstrap:** Authenticates `--actor` via an ephemeral in-process secret and invokes `security.bootstrap.tryGenerateSeed` (`security.bootstrap` command), creating/protecting the 4 `Container` segments (`Security`, `Security::Subject`, `Security::Role`, `Security::Permission`), `Security::Root`, the `Superuser` role, and the active `Subject` linked with `Receives`.
+3. **Admin spend:** Atomically compare-and-sets `--actor`'s membership from `{security.bootstrap}` to `{security.managed}` only while `flecs.security_superuser_actors()` confirms `--actor` is active.
 
-Re-running is always safe, after any crash:
+Decision table before step 1:
 
-| Where the run died            | What is left                                                    | The next run                              |
-| ----------------------------- | --------------------------------------------------------------- | ----------------------------------------- |
-| before step 1 commits         | nothing, or the `security.enabled` row                          | starts again                              |
-| after step 1                  | membership `{security.bootstrap}`, no Superuser                 | repeats step 1 (same value), then 2 and 3 |
-| after step 2                  | the Superuser, membership `{security.bootstrap}`                | `resumed`: step 3 only                    |
-| after step 3                  | the Superuser, membership `{security.managed}`                  | `already-seeded`                          |
+| Active Superusers | `--actor`'s Membership | Action |
+| --- | --- | --- |
+| None | Absent, `{}`, or `{security.bootstrap}` | Runs steps 1–3 (`seeded`) |
+| None | Any other permission array | Refuses (exit `1`, never overwrites existing member rights) |
+| Only `--actor` | Exactly `{security.bootstrap}` | Runs step 3 only (`resumed`) |
+| One or more (other than resumed) | Any | No-op (`already-seeded`, exit `0`); warns if stale `{security.bootstrap}` or `<4` protected containers |
 
-When the command in step 2 fails, the seed takes the capability back (it deletes the row it made, or restores the empty
-one it found) and exits 1, so a refusal does not leave a standing capability behind. It never takes it back from an
-actor that is a Superuser by then: a failure does not prove the command rolled back (a commit whose acknowledgement was
-lost is retried and refused), so the row is left as it is, the message says so, and the next run finishes the job
-(`resumed`).
+Re-running is idempotent after any crash point. If step 2 fails before creating the Superuser, the seed restores `--actor`'s previous membership state before exiting `1`.
 
-## What it refuses, and what to do
+## Refusals & Troubleshooting
 
-| Message contains                                       | Why                                                                                          | What to do                                                                                                   |
-| ------------------------------------------------------ | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `JARVIS_ADMIN_URL is required`                         | The admin credential is not in the environment.                                              | Export it. There is no fallback.                                                                             |
-| `same role and database`                               | Both URLs name one role on one database (the runtime role is not an admin).                  | Use the admin role for `JARVIS_ADMIN_URL`.                                                                   |
-| `may not write memberships and features`               | The admin URL connects as a role that cannot write them (for example `jarvis_runtime`).      | Use the admin role.                                                                                          |
-| `must be the restricted jarvis_runtime role`           | The runtime URL is an owner, superuser or bypass-RLS role.                                   | Use the `jarvis_runtime` URL.                                                                                |
-| `jarvis.security_superuser_actors() is missing`        | The U3 migration has not been applied by this admin role.                                    | Apply `20261122010000_security_membership_provisioning.sql` as the migrating role.                           |
-| `already holds other permissions`                      | `--actor` is a member with permissions the seed will not replace.                            | Choose another actor, or decide with SQL what that membership should become, then run the seed again.        |
-| `feature security.enabled is disabled`                 | An operator set `security.enabled` to false.                                                 | Enable it deliberately (`UPDATE jarvis.features SET enabled = true ...`), then run again. The seed will not. |
-| `--recover is only for a tenant with no Superuser`     | You passed `--recover`, and the tenant has a Superuser.                                      | Drop `--recover`. There is no flag that works while a Superuser exists.                                      |
-| `no --force`                                           | `--force` does not exist.                                                                    | Nothing: the seed never overwrites a member and never adds a second Superuser.                               |
-| `--security-only is not implemented`                   | See "Limits".                                                                                | Drop the flag.                                                                                               |
-| `another seed of tenant ... is running`                | A seed of the same tenant held the lock for 60 seconds.                                      | Wait for it, then run again.                                                                                 |
-| `the command security.bootstrap failed (...)`          | The engine refused: for example the actor already has a live Subject, or an archived one that still holds a role or grant. | Read the message; remove the leftover with admin SQL or seed another actor. The message reports whether the capability was taken back, was already present or was left in place for recovery. |
+| Diagnostic Message | Cause & Fix |
+| --- | --- |
+| `FLECS_ADMIN_URL is required` | Set `FLECS_ADMIN_URL` with admin credentials (or pass `adminUrl` programmatically). |
+| `same role and database` | `FLECS_ADMIN_URL` and `FLECS_RUNTIME_URL` point to the same role; use distinct admin vs runtime (`flecs_runtime`) roles. |
+| `may not write memberships and features` | Admin URL lacks write privileges (`INSERT`/`UPDATE` on `<schema>.memberships` and `<schema>.features`). |
+| `must be the restricted <runtimeRole> role` | Runtime URL is a schema owner, superuser, or has `BYPASSRLS`; connect as `flecs_runtime` (or your configured `runtimeRole`). |
+| `<schema>.security_superuser_actors() is missing` | Apply core migration `001_flecs_core.sql` first (rendered with `db` if using a custom schema). |
+| `already holds other permissions` | `--actor` already holds non-bootstrap permissions; choose another actor or adjust SQL first. |
+| `feature security.enabled is disabled` | Enable `security.enabled` explicitly in `<schema>.features` before re-running. |
+| `--recover is only for a tenant with no Superuser` | Tenant already has a live Superuser; drop `--recover`. |
+| `another seed of tenant ... is running` | Concurrent seed holds the tenant advisory lock beyond 60s. |
 
-## Recovery
+## Recovery & Container Protection
 
-`--recover` exists for a tenant that has **lost every Superuser** (for example an operator archived the Subject by
-editing rows). It runs exactly the first row of the table above, and it is refused outright, with exit 1, when the
-tenant still has a Superuser; without the flag the same situation ends as a no-op with exit 0. Nothing else changes: the
-tenant's `Security::Root` and role are reused, the four path segments are tagged and restored if archived, and the seed makes a
-new Subject for `--actor`, or restores its archived Subject when it holds no role assignment, direct grant, delegation ceiling or stored facts. An entity that something
-else put on the path of the role or of `--actor`'s Subject is never adopted: the seed is refused and writes nothing, and the
-operator removes the squatter with admin SQL. A segment archived while the Subjects below it are intact is not repaired by the seed
-(restoring it would bring the old Superusers back, which the seed refuses); ask the database operator to verify the old holders and restore the container with admin SQL. Container restoration and Subject creation inside the refused seed are rolled back together. A second Superuser in a healthy tenant is only ever made by an
-existing Superuser, in the application.
+- **Lost Superuser (`--recover`):** When every Superuser in a tenant has been archived/lost, passing `--recover` re-tags/restores the four protected container segments (`Security`, `Security::Subject`, `Security::Role`, `Security::Permission`), creates or restores `--actor`'s clean Subject, and links `Superuser` — refusing if another Superuser is already active or if an existing archived container would revive old Superusers automatically.
+- **Unprotected legacy containers:** On `already-seeded`, `seedSecurity` inspects container protection count (`countProtectedContainers`). If fewer than 4 segments carry the `Container` tag, it prints a warning directing operators to call `POST /api/security/maintenance/containers` (`security.containers.repair`) or run `npm run security:migrate-managed`.
 
-## After the seed: what the Superuser can do
-
-The Superuser authenticates the way every user does (through the identity provider; the membership `{security.managed}`
-sends the decision to the security module) and then, over HTTP:
-
-* `POST /api/security/subjects` with `{ "actor": "<uuid>", "name": "<text>", "roleIds": ["<role id>"] }` creates a user:
-  a Subject and that user's tenant membership, in one transaction. Naming the system role (its id is in the Superuser's
-  own `roleIds`, from `GET /api/security/subjects`) makes a second Superuser.
-* `GET /api/security/subjects`, `GET /api/security/catalogue` list users and the declared actions.
-* `DELETE /api/security/subjects/<actor>` offboards a user and removes the membership.
-* `POST /api/security/roles`, `PUT /api/security/subjects/<actor>/roles/<roleId>`, `PUT /api/security/subjects/<actor>/permissions/<action>` and
-  `PUT /api/security/subjects/<actor>/delegation` create roles and give a user roles, direct allows or denies and a ceiling.
-  Every route is in [docs/api/security.md](api/security.md).
-
-`security.bootstrap` is declared (the catalogue lists it, never materialised in a tenant) but no Superuser, role or
-delegation ever holds it: it exists only as the membership row the seed writes and then replaces.
-
-## Checking the result
-
-Run as the admin role, for the tenant and actor you seeded:
+## SQL Verification
 
 ```sql
--- exactly one Superuser, the actor you passed
 BEGIN;
-SELECT set_config('jarvis.tenant_id', '<tenant>', true);
-SELECT actor_id FROM jarvis.security_superuser_actors();
+SELECT set_config('flecs.tenant_id', '<tenant-uuid>', true);
+SELECT actor_id FROM flecs.security_superuser_actors();
 COMMIT;
 
--- the membership is the managed marker and the capability is gone
-SELECT actor_id, permissions FROM jarvis.memberships WHERE tenant_id = '<tenant>' AND actor_id = '<actor>';
-SELECT actor_id FROM jarvis.memberships WHERE tenant_id = '<tenant>' AND 'security.bootstrap' = ANY (permissions);  -- no rows
-
--- the audit trail
-SELECT command, actor_id, count(*) FROM jarvis.entity_history
- WHERE tenant_id = '<tenant>' AND command = 'security.bootstrap' GROUP BY 1, 2;
+SELECT actor_id, permissions
+  FROM flecs.memberships
+ WHERE tenant_id = '<tenant-uuid>' AND actor_id = '<actor-uuid>';
 ```
-
-## A tenant seeded before the containers were protected
-
-The `Container` tag on `Security`, `Security::Subject`, `Security::Role` and `Security::Permission` (D-66) is written by this
-seed, so a tenant seeded by an older version has none, and the seed cannot add it: it is a no-op for a tenant that has a
-Superuser, and `--recover` is refused while one exists. When the seed ends `already-seeded` it counts the four containers (a
-read-only look through the admin connection) and, if any is missing, archived or untagged, prints one `warning:` line saying
-so; it writes nothing. The repair is the Superuser's command `security.containers.repair` (D-67), exposed as route `security.maintenance.repair`: `POST
-/api/security/maintenance/containers` with an empty body, or the first step of `npm run security:migrate-managed --apply`
-([managed migration runbook](security-migrate.md)). It is idempotent and never brings an old Superuser back; a tenant whose `Security`,
-`Security::Subject` or `Security::Role` container was archived has no Superuser, so only an operator can recover it. The seed checks whether restoration would revive an existing Superuser under the Root lock.
-
-## Limits
-
-* **`--security-only` is not implemented.** The spec records it as an option (D-14): a Superuser that holds only
-  `security.*` actions. A Superuser here holds every declared action, as in synapse.api's "Super Admin". The flag is
-  refused with exit 2 rather than accepted and ignored, because an operator who believed a Superuser was narrowed when
-  it was not would be worse off. D-54 says what an implementation needs.
-* One tenant per run. Seed another tenant by running the command again with its id.
-* The seed is not an upgrade tool: tenants that already have legacy memberships are brought onto managed access by the
-  legacy tenant tool (`npm run security:migrate-managed`, `docs/security-migrate.md`), which needs the Superuser this command makes.

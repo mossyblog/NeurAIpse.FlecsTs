@@ -8,11 +8,11 @@ import type {
   StorageTransaction,
 } from "../src/ecs/storage";
 
-const runtimeUrl = process.env.JARVIS_RUNTIME_URL;
-const adminUrl = process.env.JARVIS_ADMIN_URL;
+const runtimeUrl = process.env.FLECS_RUNTIME_URL;
+const adminUrl = process.env.FLECS_ADMIN_URL;
 
 if (!runtimeUrl || !adminUrl) {
-  throw new Error("JARVIS_RUNTIME_URL and JARVIS_ADMIN_URL are required");
+  throw new Error("FLECS_RUNTIME_URL and FLECS_ADMIN_URL are required");
 }
 
 const actor = randomUUID();
@@ -31,7 +31,7 @@ after(async () => {
  */
 async function openTenant() {
   const tenant = randomUUID();
-  await admin.query("INSERT INTO jarvis.memberships VALUES ($1,$2,'{}')", [
+  await admin.query("INSERT INTO flecs.memberships VALUES ($1,$2,'{}')", [
     tenant,
     actor,
   ]);
@@ -77,7 +77,7 @@ async function readRows(tenant: string, entityId: string) {
     snapshot: boolean;
   }>(
     `SELECT sequence, ops->0->>'name' AS marker, snapshot IS NOT NULL AS snapshot
-     FROM jarvis.entity_history
+     FROM flecs.entity_history
      WHERE tenant_id=$1 AND entity_id=$2 ORDER BY sequence`,
     [tenant, entityId],
   );

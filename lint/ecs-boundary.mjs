@@ -11,9 +11,7 @@ const driver = new RegExp(
     [
       "pg(?:-pool|-native|-promise|-cursor|-query-stream)?",
       "postgres",
-      "@supabase\\/[^/]+",
       "@neondatabase\\/[^/]+",
-      "@vercel\\/postgres",
       "@electric-sql\\/pglite",
       "@prisma\\/(?:client|adapter-[^/]+)",
       "@databases\\/pg",
@@ -24,6 +22,9 @@ const driver = new RegExp(
       "typeorm",
       "sequelize",
       "prisma",
+      "better-sqlite3",
+      "mysql2",
+      "mongodb",
     ].join("|") +
     ")(?:\\/|$)",
 );
@@ -309,9 +310,7 @@ export function createEcsBoundaryRule(ruleOptions = {}) {
     /^src\/(?:ecs|postgres)\//,
     /^node_modules\/@mossyblog\/flecs-ts\/dist\/(?:ecs|postgres)\//,
   ];
-  const domainBanPatterns = ruleOptions.domainBanPatterns ?? [
-    /(?:^|\/)(?:invoice|invoicing)(?:[./]|$)/,
-  ];
+  const domainBanPatterns = ruleOptions.domainBanPatterns ?? [];
   const forbiddenLocalRoots =
     ruleOptions.forbiddenLocalRoots ??
     /^(?:dist|dist-test|evaluation|examples|fixtures|lint|tests)\//;
@@ -643,7 +642,7 @@ export function createEcsBoundaryRule(ruleOptions = {}) {
           const receiver = n.callee.object;
           const directDb =
             receiver.type === "Identifier" &&
-            /^(db|supabase|postgrest)$/i.test(receiver.name);
+            /^(db|postgrest)$/i.test(receiver.name);
           const fromChain =
             receiver.type === "CallExpression" &&
             receiver.callee.type === "MemberExpression" &&

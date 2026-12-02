@@ -90,7 +90,7 @@ export async function lockEntityNamedRows(
            SELECT unnest($2::uuid[]) AS entity_id, unnest($3::text[]) AS name
          )
          SELECT t.entity_id, t.name
-         FROM jarvis.tags t
+         FROM flecs.tags t
          JOIN batch
            ON t.tenant_id=$1
            AND t.entity_id = batch.entity_id
@@ -101,7 +101,7 @@ export async function lockEntityNamedRows(
            SELECT unnest($2::uuid[]) AS entity_id, unnest($3::text[]) AS name
          )
          SELECT comp.entity_id, comp.name
-         FROM jarvis.components comp
+         FROM flecs.components comp
          JOIN batch
            ON comp.tenant_id=$1
            AND comp.entity_id = batch.entity_id
@@ -154,7 +154,7 @@ export async function lockTripleRows(
            SELECT unnest($2::uuid[]) AS source, unnest($3::text[]) AS key_val, unnest($4::uuid[]) AS target
          )
          SELECT pair.source, pair.component, pair.target
-         FROM jarvis.pair_values pair
+         FROM flecs.pair_values pair
          JOIN batch
            ON pair.tenant_id=$1
            AND pair.source = batch.source
@@ -166,7 +166,7 @@ export async function lockTripleRows(
            SELECT unnest($2::uuid[]) AS source, unnest($3::text[]) AS key_val, unnest($4::uuid[]) AS target
          )
          SELECT edge.source, edge.relationship, edge.target
-         FROM jarvis.edges edge
+         FROM flecs.edges edge
          JOIN batch
            ON edge.tenant_id=$1
            AND edge.source = batch.source

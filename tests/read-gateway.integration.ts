@@ -14,12 +14,12 @@ import type { Transaction } from "../src/ecs/transaction";
 import { recordStatements } from "./postgres-provenance";
 import type { Statement } from "./postgres-provenance";
 
-const runtimeUrl = process.env.JARVIS_RUNTIME_URL;
-const adminUrl = process.env.JARVIS_ADMIN_URL;
+const runtimeUrl = process.env.FLECS_RUNTIME_URL;
+const adminUrl = process.env.FLECS_ADMIN_URL;
 
 if (!runtimeUrl || !adminUrl) {
   throw new Error(
-    "JARVIS_RUNTIME_URL and JARVIS_ADMIN_URL are required; integration tests never skip",
+    "FLECS_RUNTIME_URL and FLECS_ADMIN_URL are required; integration tests never skip",
   );
 }
 
@@ -45,7 +45,7 @@ after(async () => {
 async function openTenant() {
   const tenant = randomUUID();
   tenants.push(tenant);
-  await admin.query("INSERT INTO jarvis.memberships VALUES ($1,$2,'{}')", [
+  await admin.query("INSERT INTO flecs.memberships VALUES ($1,$2,'{}')", [
     tenant,
     actor,
   ]);
@@ -56,7 +56,7 @@ async function openTenant() {
 async function grantRead(tenant: string, ids: readonly string[]) {
   for (const id of ids) {
     await admin.query(
-      "INSERT INTO jarvis.resource_grants (tenant_id,actor_id,resource_id,permission) VALUES ($1,$2,$3,'read')",
+      "INSERT INTO flecs.resource_grants (tenant_id,actor_id,resource_id,permission) VALUES ($1,$2,$3,'read')",
       [tenant, actor, id],
     );
   }
@@ -299,7 +299,7 @@ void test("the SQL traversal prunes unreadable bases", async () => {
     "b hidden: its branch (and a behind it) ends, c answers",
   );
   await admin.query(
-    "DELETE FROM jarvis.resource_grants WHERE tenant_id=$1 AND resource_id=ANY($2::uuid[])",
+    "DELETE FROM flecs.resource_grants WHERE tenant_id=$1 AND resource_id=ANY($2::uuid[])",
     [tenant, [c, a]],
   );
   assert.deepEqual(
@@ -322,43 +322,43 @@ void test("the depth-first traversal plan is index-driven", async () => {
 
   try {
     await seed.query(
-      `INSERT INTO jarvis.entities (tenant_id, id)
+      `INSERT INTO flecs.entities (tenant_id, id)
        SELECT $1, gen_random_uuid() FROM generate_series(1, 6000)`,
       [tenant],
     );
     await seed.query(
       `CREATE TEMP TABLE seeded AS
          SELECT id, row_number() OVER (ORDER BY creation_ordinal) AS n
-         FROM jarvis.entities WHERE tenant_id = $1`,
+         FROM flecs.entities WHERE tenant_id = $1`,
       [tenant],
     );
     // Entities 1..40 are roots, 41..400 prototypes (each IsA one root), 401..6000 instances
     // (each IsA one prototype); only the roots carry the inheritable value, and only some
     // instances carry the marker tag.
     await seed.query(
-      `INSERT INTO jarvis.edges (tenant_id, source, relationship, target)
+      `INSERT INTO flecs.edges (tenant_id, source, relationship, target)
        SELECT $1, s.id, 'IsA', p.id FROM seeded s JOIN seeded p
          ON p.n = 1 + (s.n % 40) WHERE s.n BETWEEN 41 AND 400`,
       [tenant],
     );
     await seed.query(
-      `INSERT INTO jarvis.edges (tenant_id, source, relationship, target)
+      `INSERT INTO flecs.edges (tenant_id, source, relationship, target)
        SELECT $1, s.id, 'IsA', p.id FROM seeded s JOIN seeded p
          ON p.n = 41 + (s.n % 360) WHERE s.n > 400`,
       [tenant],
     );
     await seed.query(
-      `INSERT INTO jarvis.components (tenant_id, entity_id, name, value)
+      `INSERT INTO flecs.components (tenant_id, entity_id, name, value)
        SELECT $1, id, 'Inh', '"root"'::jsonb FROM seeded WHERE n <= 40`,
       [tenant],
     );
     await seed.query(
-      `INSERT INTO jarvis.components (tenant_id, entity_id, name, value)
+      `INSERT INTO flecs.components (tenant_id, entity_id, name, value)
        SELECT $1, id, 'Other', '1'::jsonb FROM seeded`,
       [tenant],
     );
     await seed.query(
-      `INSERT INTO jarvis.tags (tenant_id, entity_id, name)
+      `INSERT INTO flecs.tags (tenant_id, entity_id, name)
        SELECT $1, id, 'Base' FROM seeded WHERE n > 5000 AND n % 37 = 0`,
       [tenant],
     );
@@ -370,29 +370,29 @@ void test("the depth-first traversal plan is index-driven", async () => {
 
   for (const other of noise) {
     await admin.query(
-      `INSERT INTO jarvis.entities (tenant_id, id)
+      `INSERT INTO flecs.entities (tenant_id, id)
        SELECT $1, gen_random_uuid() FROM generate_series(1, 6000)`,
       [other],
     );
     await admin.query(
-      `INSERT INTO jarvis.tags (tenant_id, entity_id, name)
-       SELECT tenant_id, id, 'Base' FROM jarvis.entities WHERE tenant_id = $1`,
+      `INSERT INTO flecs.tags (tenant_id, entity_id, name)
+       SELECT tenant_id, id, 'Base' FROM flecs.entities WHERE tenant_id = $1`,
       [other],
     );
     await admin.query(
-      `INSERT INTO jarvis.components (tenant_id, entity_id, name, value)
-       SELECT tenant_id, id, 'Inh', '"noise"'::jsonb FROM jarvis.entities WHERE tenant_id = $1`,
+      `INSERT INTO flecs.components (tenant_id, entity_id, name, value)
+       SELECT tenant_id, id, 'Inh', '"noise"'::jsonb FROM flecs.entities WHERE tenant_id = $1`,
       [other],
     );
   }
 
   await admin.query(
-    `INSERT INTO jarvis.resource_grants (tenant_id, actor_id, resource_id, permission)
-     SELECT tenant_id, $2, id, 'read' FROM jarvis.entities WHERE tenant_id = $1`,
+    `INSERT INTO flecs.resource_grants (tenant_id, actor_id, resource_id, permission)
+     SELECT tenant_id, $2, id, 'read' FROM flecs.entities WHERE tenant_id = $1`,
     [tenant, actor],
   );
   await admin.query(
-    "ANALYZE jarvis.entities, jarvis.edges, jarvis.tags, jarvis.components, jarvis.resource_grants",
+    "ANALYZE flecs.entities, flecs.edges, flecs.tags, flecs.components, flecs.resource_grants",
   );
 
   const planOf = async (restrict: boolean) => {
@@ -456,9 +456,9 @@ async function explainAsRuntime(tenant: string, statement: Statement) {
 
   try {
     await client.query("BEGIN");
-    await client.query("SET LOCAL ROLE jarvis_runtime");
+    await client.query("SET LOCAL ROLE flecs_runtime");
     await client.query(
-      "SELECT set_config('jarvis.tenant_id',$1,true), set_config('jarvis.actor_id',$2,true)",
+      "SELECT set_config('flecs.tenant_id',$1,true), set_config('flecs.actor_id',$2,true)",
       [tenant, actor],
     );
     const { rows } = await client.query<{

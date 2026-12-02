@@ -72,15 +72,15 @@ export function selectDrivingIndex(terms: readonly StorageQueryTerm[]): number {
 function fromDrivingClause(kind: TermRelation, alias: string): string {
   switch (kind) {
     case "tag":
-      return `FROM jarvis.tags ${alias} JOIN jarvis.entities e ON e.tenant_id=${alias}.tenant_id AND e.id=${alias}.entity_id`;
+      return `FROM flecs.tags ${alias} JOIN flecs.entities e ON e.tenant_id=${alias}.tenant_id AND e.id=${alias}.entity_id`;
     case "component":
-      return `FROM jarvis.components ${alias} JOIN jarvis.entities e ON e.tenant_id=${alias}.tenant_id AND e.id=${alias}.entity_id`;
+      return `FROM flecs.components ${alias} JOIN flecs.entities e ON e.tenant_id=${alias}.tenant_id AND e.id=${alias}.entity_id`;
     case "relationship":
-      return `FROM jarvis.edges ${alias} JOIN jarvis.entities e ON e.tenant_id=${alias}.tenant_id AND e.id=${alias}.source`;
+      return `FROM flecs.edges ${alias} JOIN flecs.entities e ON e.tenant_id=${alias}.tenant_id AND e.id=${alias}.source`;
     case "data_pair":
-      return `FROM jarvis.pair_values ${alias} JOIN jarvis.entities e ON e.tenant_id=${alias}.tenant_id AND e.id=${alias}.source`;
+      return `FROM flecs.pair_values ${alias} JOIN flecs.entities e ON e.tenant_id=${alias}.tenant_id AND e.id=${alias}.source`;
     case "child_of":
-      return `FROM jarvis.entities e`;
+      return `FROM flecs.entities e`;
   }
 }
 
@@ -94,15 +94,15 @@ function joinTermClause(
 
   switch (kind) {
     case "tag":
-      return `${join} jarvis.tags ${alias} ON ${condition}`;
+      return `${join} flecs.tags ${alias} ON ${condition}`;
     case "component":
-      return `${join} jarvis.components ${alias} ON ${condition}`;
+      return `${join} flecs.components ${alias} ON ${condition}`;
     case "relationship":
-      return `${join} jarvis.edges ${alias} ON ${condition}`;
+      return `${join} flecs.edges ${alias} ON ${condition}`;
     case "data_pair":
-      return `${join} jarvis.pair_values ${alias} ON ${condition}`;
+      return `${join} flecs.pair_values ${alias} ON ${condition}`;
     case "child_of":
-      return `${join} jarvis.entities ${alias} ON ${condition}`;
+      return `${join} flecs.entities ${alias} ON ${condition}`;
   }
 }
 
@@ -113,15 +113,15 @@ function notExistsTermClause(
 ): string {
   switch (kind) {
     case "tag":
-      return `NOT EXISTS (SELECT 1 FROM jarvis.tags ${alias} WHERE ${condition})`;
+      return `NOT EXISTS (SELECT 1 FROM flecs.tags ${alias} WHERE ${condition})`;
     case "component":
-      return `NOT EXISTS (SELECT 1 FROM jarvis.components ${alias} WHERE ${condition})`;
+      return `NOT EXISTS (SELECT 1 FROM flecs.components ${alias} WHERE ${condition})`;
     case "relationship":
-      return `NOT EXISTS (SELECT 1 FROM jarvis.edges ${alias} WHERE ${condition})`;
+      return `NOT EXISTS (SELECT 1 FROM flecs.edges ${alias} WHERE ${condition})`;
     case "data_pair":
-      return `NOT EXISTS (SELECT 1 FROM jarvis.pair_values ${alias} WHERE ${condition})`;
+      return `NOT EXISTS (SELECT 1 FROM flecs.pair_values ${alias} WHERE ${condition})`;
     case "child_of":
-      return `NOT EXISTS (SELECT 1 FROM jarvis.entities ${alias} WHERE ${condition})`;
+      return `NOT EXISTS (SELECT 1 FROM flecs.entities ${alias} WHERE ${condition})`;
   }
 }
 

@@ -21,12 +21,12 @@ import { securitySlice, securityVocabulary } from "../src/security-entry";
 import { createPostgresTestEngine } from "../src/testing/postgres";
 import { waitForSessions } from "./tenant-fixture";
 
-const runtimeUrl = process.env.JARVIS_RUNTIME_URL;
-const adminUrl = process.env.JARVIS_ADMIN_URL;
+const runtimeUrl = process.env.FLECS_RUNTIME_URL;
+const adminUrl = process.env.FLECS_ADMIN_URL;
 
 if (!runtimeUrl || !adminUrl) {
   throw new Error(
-    "JARVIS_RUNTIME_URL and JARVIS_ADMIN_URL are required; integration tests never skip",
+    "FLECS_RUNTIME_URL and FLECS_ADMIN_URL are required; integration tests never skip",
   );
 }
 
@@ -38,7 +38,7 @@ after(async () => {
   await admin.end();
 });
 
-const env = { JARVIS_ADMIN_URL: adminUrl, JARVIS_RUNTIME_URL: runtimeUrl };
+const env = { FLECS_ADMIN_URL: adminUrl, FLECS_RUNTIME_URL: runtimeUrl };
 const script = resolve(__dirname, "../src/cli/seed-cli.js");
 const capability = ["security.bootstrap"];
 const managed = ["security.managed"];
@@ -83,14 +83,14 @@ async function tenantFor(
 
   if (membership !== "none") {
     await admin.query(
-      "INSERT INTO jarvis.memberships (tenant_id, actor_id, permissions) VALUES ($1,$2,$3)",
+      "INSERT INTO flecs.memberships (tenant_id, actor_id, permissions) VALUES ($1,$2,$3)",
       [tenant, actor, [...membership]],
     );
   }
 
   if (features !== "absent") {
     await admin.query(
-      "INSERT INTO jarvis.features (tenant_id, name, enabled) VALUES ($1,'security.enabled',$2)",
+      "INSERT INTO flecs.features (tenant_id, name, enabled) VALUES ($1,'security.enabled',$2)",
       [tenant, features === "enabled"],
     );
   }
@@ -101,7 +101,7 @@ async function tenantFor(
 /** The permissions of an actor's membership row, or undefined. */
 async function membership(tenant: string, actor: string) {
   const { rows } = await admin.query<{ permissions: string[] }>(
-    "SELECT permissions FROM jarvis.memberships WHERE tenant_id=$1 AND actor_id=$2",
+    "SELECT permissions FROM flecs.memberships WHERE tenant_id=$1 AND actor_id=$2",
     [tenant, actor],
   );
   return rows[0]?.permissions;
@@ -113,11 +113,11 @@ async function holders(tenant: string): Promise<string[]> {
 
   try {
     await client.query("BEGIN");
-    await client.query("SELECT set_config('jarvis.tenant_id',$1,true)", [
+    await client.query("SELECT set_config('flecs.tenant_id',$1,true)", [
       tenant,
     ]);
     const { rows } = await client.query<{ actor: string }>(
-      "SELECT h.actor_id::text AS actor FROM jarvis.security_superuser_actors() AS h(actor_id) ORDER BY 1",
+      "SELECT h.actor_id::text AS actor FROM flecs.security_superuser_actors() AS h(actor_id) ORDER BY 1",
     );
     await client.query("COMMIT");
     return rows.map((row) => row.actor);
@@ -143,7 +143,7 @@ async function snapshot(tenant: string): Promise<string> {
 
   for (const table of tables) {
     const { rows } = await admin.query<{ rows: string }>(
-      `SELECT coalesce(md5(string_agg(t::text, '|' ORDER BY t::text)), '') AS rows FROM jarvis.${table} t WHERE tenant_id=$1`,
+      `SELECT coalesce(md5(string_agg(t::text, '|' ORDER BY t::text)), '') AS rows FROM flecs.${table} t WHERE tenant_id=$1`,
       [tenant],
     );
     counts[table] = rows[0]?.rows ?? "";
@@ -190,7 +190,7 @@ function spawnSeed(
 /* ------------------------------------------------------------------ negatives: before anything is connected to */
 
 /**
- * @intent Without JARVIS_ADMIN_URL the compiled script exits 2 with a message naming the variable, and never opens a connection, even though a runtime URL is set and points at a live listener; with the runtime URL given as the admin URL, and with --force, it does the same.
+ * @intent Without FLECS_ADMIN_URL the compiled script exits 2 with a message naming the variable, and never opens a connection, even though a runtime URL is set and points at a live listener; with the runtime URL given as the admin URL, and with --force, it does the same.
  * @guards D-2 (spec 5.4, 6 U7): the seed runs on the admin credential only, so a missing or substituted one fails at the door; the connection counter is what turns "before connecting" from a promise into an observation.
  */
 void test("the script fails before connecting without an admin URL or with the runtime URL as the admin URL", async () => {
@@ -199,21 +199,21 @@ void test("the script fails before connecting without an admin URL or with the r
   try {
     const tenant = randomUUID();
     const actor = randomUUID();
-    const target = `postgres://jarvis_runtime:secret@127.0.0.1:${bait.port}/jarvis`;
+    const target = `postgres://flecs_runtime:secret@127.0.0.1:${bait.port}/flecs`;
     const missing = await spawnSeed(["--tenant", tenant, "--actor", actor], {
-      JARVIS_RUNTIME_URL: target,
+      FLECS_RUNTIME_URL: target,
     });
     assert.equal(missing.code, 2);
-    assert.match(missing.err.join(""), /JARVIS_ADMIN_URL is required/);
+    assert.match(missing.err.join(""), /FLECS_ADMIN_URL is required/);
     const same = await spawnSeed(["--tenant", tenant, "--actor", actor], {
-      JARVIS_ADMIN_URL: `${target}?application_name=seed`,
-      JARVIS_RUNTIME_URL: target,
+      FLECS_ADMIN_URL: `${target}?application_name=seed`,
+      FLECS_RUNTIME_URL: target,
     });
     assert.equal(same.code, 2);
     assert.match(same.err.join(""), /same role and database/);
     const forced = await spawnSeed(
       ["--tenant", tenant, "--actor", actor, "--force"],
-      { JARVIS_ADMIN_URL: target, JARVIS_RUNTIME_URL: `${target}x` },
+      { FLECS_ADMIN_URL: target, FLECS_RUNTIME_URL: `${target}x` },
     );
     assert.equal(forced.code, 2);
     assert.match(forced.err.join(""), /no --force/);
@@ -243,7 +243,7 @@ void test("the seed refuses the wrong role on either URL and writes nothing", as
     seedSecurity(options(tenant, actor), { adminUrl, runtimeUrl: adminUrl }),
     (error: unknown) =>
       error instanceof SeedRefusal &&
-      /restricted jarvis_runtime role/.test(error.message),
+      /restricted flecs_runtime role/.test(error.message),
   );
   assert.equal(await snapshot(tenant), before);
   assert.equal(await membership(tenant, actor), undefined);
@@ -254,7 +254,7 @@ void test("the seed refuses the wrong role on either URL and writes nothing", as
  * @guards Spec 5.4 step 4: the adapter accepts only the contexts it issued through authenticate; without that, any code in the seed's process could skip the in-process verifier and act as anyone.
  */
 void test("a hand-made context and a wrong credential are rejected by the seed engine", async () => {
-  const { tenant, actor } = await tenantFor(["invoice.create"]);
+  const { tenant, actor } = await tenantFor(["docs.write"]);
   const engine = buildSeedEngine(runtime, actor);
   const forged = Object.freeze({ actorId: actor, tenantId: tenant });
   await assert.rejects(
@@ -278,7 +278,7 @@ void test("a hand-made context and a wrong credential are rejected by the seed e
     ),
     refused("forbidden"),
   );
-  assert.deepEqual(await membership(tenant, actor), ["invoice.create"]);
+  assert.deepEqual(await membership(tenant, actor), ["docs.write"]);
   assert.deepEqual(await holders(tenant), []);
 });
 
@@ -287,11 +287,7 @@ void test("a hand-made context and a wrong credential are rejected by the seed e
  * @guards Spec 5.4 step 3, row 2: the seed never overwrites an existing member's permissions, and a refusal is made before any write, including the feature row.
  */
 void test("an actor with other permissions is refused and nothing changes", async () => {
-  for (const held of [
-    ["invoice.create"],
-    managed,
-    ["security.bootstrap", "x.y"],
-  ]) {
+  for (const held of [["docs.write"], managed, ["security.bootstrap", "x.y"]]) {
     const { tenant, actor } = await tenantFor(held, "absent");
     const before = await snapshot(tenant);
     const run = await seed(tenant, actor);
@@ -314,7 +310,7 @@ void test("a disabled security.enabled is not flipped and leaves no capability r
   assert.match(run.err.join(""), /disabled for this tenant/);
   assert.equal(await snapshot(tenant), before);
   const { rows } = await admin.query<{ enabled: boolean }>(
-    "SELECT enabled FROM jarvis.features WHERE tenant_id=$1 AND name='security.enabled'",
+    "SELECT enabled FROM flecs.features WHERE tenant_id=$1 AND name='security.enabled'",
     [tenant],
   );
   assert.deepEqual(rows, [{ enabled: false }]);
@@ -325,7 +321,7 @@ void test("a disabled security.enabled is not flipped and leaves no capability r
  * @guards Spec 6 U7 and D-52: the permission check is the adapter's, on the membership row, and the managed resolver cannot answer yes to this action for anyone.
  */
 void test("security.bootstrap by an actor without the capability is forbidden", async () => {
-  for (const held of [["invoice.create"], managed, []]) {
+  for (const held of [["docs.write"], managed, []]) {
     const { tenant, actor } = await tenantFor(held);
     const before = await snapshot(tenant);
     const engine = buildSeedEngine(runtime, actor);
@@ -379,25 +375,25 @@ void test("a failed command takes the capability back", async () => {
   const { tenant, actor } = first;
   const intruder = randomUUID();
   const { rows } = await admin.query<{ id: string }>(
-    "SELECT id FROM jarvis.entities WHERE tenant_id=$1 AND name='Subject' AND parent_id IS NOT NULL",
+    "SELECT id FROM flecs.entities WHERE tenant_id=$1 AND name='Subject' AND parent_id IS NOT NULL",
     [tenant],
   );
   const container = rows[0]?.id;
   const subject = randomUUID();
   await admin.query(
-    "INSERT INTO jarvis.entities (tenant_id,id,name,parent_id) VALUES ($1,$2,$3,$4)",
+    "INSERT INTO flecs.entities (tenant_id,id,name,parent_id) VALUES ($1,$2,$3,$4)",
     [tenant, subject, intruder, container],
   );
-  await admin.query("INSERT INTO jarvis.tags VALUES ($1,$2,'Subject')", [
+  await admin.query("INSERT INTO flecs.tags VALUES ($1,$2,'Subject')", [
     tenant,
     subject,
   ]);
   await admin.query(
-    "INSERT INTO jarvis.components VALUES ($1,$2,'State','\"active\"'::jsonb)",
+    "INSERT INTO flecs.components VALUES ($1,$2,'State','\"active\"'::jsonb)",
     [tenant, subject],
   );
   await admin.query(
-    "UPDATE jarvis.entities SET archived_at=now() WHERE tenant_id=$1 AND name=$2",
+    "UPDATE flecs.entities SET archived_at=now() WHERE tenant_id=$1 AND name=$2",
     [tenant, actor],
   );
   assert.deepEqual(await holders(tenant), []);
@@ -433,7 +429,7 @@ void test("a kill between the command and the compare-and-set is repaired by the
   const after = await snapshot(tenant);
   assert.notEqual(after, before);
   const history = await admin.query<{ commands: string }>(
-    "SELECT count(DISTINCT tx_id)::text AS commands FROM jarvis.entity_history WHERE tenant_id=$1 AND command='security.bootstrap'",
+    "SELECT count(DISTINCT tx_id)::text AS commands FROM flecs.entity_history WHERE tenant_id=$1 AND command='security.bootstrap'",
     [tenant],
   );
   assert.equal(history.rows[0]?.commands, "1");
@@ -455,11 +451,11 @@ void test("a restored capability cannot add a second Superuser", async () => {
   assert.equal((await seed(tenant, actor)).code, 0);
   const late = randomUUID();
   await admin.query(
-    "INSERT INTO jarvis.memberships (tenant_id, actor_id, permissions) VALUES ($1,$2,$3)",
+    "INSERT INTO flecs.memberships (tenant_id, actor_id, permissions) VALUES ($1,$2,$3)",
     [tenant, late, capability],
   );
   await admin.query(
-    "UPDATE jarvis.memberships SET permissions=$3 WHERE tenant_id=$1 AND actor_id=$2",
+    "UPDATE flecs.memberships SET permissions=$3 WHERE tenant_id=$1 AND actor_id=$2",
     [tenant, actor, capability],
   );
 
@@ -531,11 +527,11 @@ void test("two bootstrap commands racing for one tenant make one Superuser", asy
   const { tenant } = first;
   // The tenant lost its Superuser (as an operator editing rows could make it): the tree stays, the Subject is archived and clean.
   await admin.query(
-    "DELETE FROM jarvis.edges WHERE tenant_id=$1 AND source IN (SELECT id FROM jarvis.entities WHERE tenant_id=$1 AND name=$2) AND relationship='Receives'",
+    "DELETE FROM flecs.edges WHERE tenant_id=$1 AND source IN (SELECT id FROM flecs.entities WHERE tenant_id=$1 AND name=$2) AND relationship='Receives'",
     [tenant, first.actor],
   );
   await admin.query(
-    "UPDATE jarvis.entities SET archived_at=now() WHERE tenant_id=$1 AND name=$2",
+    "UPDATE flecs.entities SET archived_at=now() WHERE tenant_id=$1 AND name=$2",
     [tenant, first.actor],
   );
   assert.deepEqual(await holders(tenant), []);
@@ -543,7 +539,7 @@ void test("two bootstrap commands racing for one tenant make one Superuser", asy
 
   for (const actor of [a, b]) {
     await admin.query(
-      "INSERT INTO jarvis.memberships (tenant_id, actor_id, permissions) VALUES ($1,$2,$3)",
+      "INSERT INTO flecs.memberships (tenant_id, actor_id, permissions) VALUES ($1,$2,$3)",
       [tenant, actor, capability],
     );
   }
@@ -557,8 +553,8 @@ void test("two bootstrap commands racing for one tenant make one Superuser", asy
   try {
     await holder.query("BEGIN");
     await holder.query(
-      `SELECT id FROM jarvis.entities WHERE tenant_id=$1 AND name='Root'
-         AND parent_id = (SELECT id FROM jarvis.entities WHERE tenant_id=$1 AND name='Security' AND parent_id IS NULL)
+      `SELECT id FROM flecs.entities WHERE tenant_id=$1 AND name='Root'
+         AND parent_id = (SELECT id FROM flecs.entities WHERE tenant_id=$1 AND name='Security' AND parent_id IS NULL)
        FOR NO KEY UPDATE`,
       [tenant],
     );
@@ -637,24 +633,24 @@ void test("a seed enables the feature, makes one managed Superuser and audits th
   assert.deepEqual(await membership(tenant, actor), managed);
   assert.deepEqual(await holders(tenant), [actor]);
   const feature = await admin.query<{ enabled: boolean }>(
-    "SELECT enabled FROM jarvis.features WHERE tenant_id=$1 AND name='security.enabled'",
+    "SELECT enabled FROM flecs.features WHERE tenant_id=$1 AND name='security.enabled'",
     [tenant],
   );
   assert.deepEqual(feature.rows, [{ enabled: true }]);
   const subject = await admin.query<{ label: string; version: number }>(
-    `SELECT (SELECT value #>> '{}' FROM jarvis.components c WHERE c.tenant_id=e.tenant_id AND c.entity_id=e.id AND c.name='Label') AS label,
-            (SELECT (value #>> '{}')::int FROM jarvis.components c WHERE c.tenant_id=e.tenant_id AND c.entity_id=e.id AND c.name='Version') AS version
-       FROM jarvis.entities e WHERE e.tenant_id=$1 AND e.name=$2`,
+    `SELECT (SELECT value #>> '{}' FROM flecs.components c WHERE c.tenant_id=e.tenant_id AND c.entity_id=e.id AND c.name='Label') AS label,
+            (SELECT (value #>> '{}')::int FROM flecs.components c WHERE c.tenant_id=e.tenant_id AND c.entity_id=e.id AND c.name='Version') AS version
+       FROM flecs.entities e WHERE e.tenant_id=$1 AND e.name=$2`,
     [tenant, actor],
   );
   assert.deepEqual(subject.rows, [{ label: "Scott Owner", version: 0 }]);
   const audit = await admin.query<{ actor_id: string }>(
-    "SELECT DISTINCT actor_id::text FROM jarvis.entity_history WHERE tenant_id=$1 AND command='security.bootstrap'",
+    "SELECT DISTINCT actor_id::text FROM flecs.entity_history WHERE tenant_id=$1 AND command='security.bootstrap'",
     [tenant],
   );
   assert.deepEqual(audit.rows, [{ actor_id: actor }]);
   const spent = await admin.query(
-    "SELECT 1 FROM jarvis.memberships WHERE tenant_id=$1 AND 'security.bootstrap' = ANY(permissions)",
+    "SELECT 1 FROM flecs.memberships WHERE tenant_id=$1 AND 'security.bootstrap' = ANY(permissions)",
     [tenant],
   );
   assert.equal(spent.rowCount, 0);
@@ -668,11 +664,11 @@ void test("a tenant that lost its Superuser is re-seeded", async () => {
   const { tenant, actor } = await tenantFor("none", "absent");
   assert.equal((await seed(tenant, actor)).code, 0);
   await admin.query(
-    "DELETE FROM jarvis.edges WHERE tenant_id=$1 AND relationship='Receives'",
+    "DELETE FROM flecs.edges WHERE tenant_id=$1 AND relationship='Receives'",
     [tenant],
   );
   await admin.query(
-    "UPDATE jarvis.entities SET archived_at=now() WHERE tenant_id=$1 AND name=$2",
+    "UPDATE flecs.entities SET archived_at=now() WHERE tenant_id=$1 AND name=$2",
     [tenant, actor],
   );
   assert.deepEqual(await holders(tenant), []);
@@ -683,15 +679,15 @@ void test("a tenant that lost its Superuser is re-seeded", async () => {
   assert.deepEqual(await membership(tenant, successor), managed);
 
   await admin.query(
-    "DELETE FROM jarvis.edges WHERE tenant_id=$1 AND relationship='Receives'",
+    "DELETE FROM flecs.edges WHERE tenant_id=$1 AND relationship='Receives'",
     [tenant],
   );
   await admin.query(
-    "UPDATE jarvis.entities SET archived_at=now() WHERE tenant_id=$1 AND name=$2",
+    "UPDATE flecs.entities SET archived_at=now() WHERE tenant_id=$1 AND name=$2",
     [tenant, successor],
   );
   await admin.query(
-    "UPDATE jarvis.memberships SET permissions='{}' WHERE tenant_id=$1 AND actor_id=$2",
+    "UPDATE flecs.memberships SET permissions='{}' WHERE tenant_id=$1 AND actor_id=$2",
     [tenant, actor],
   );
   const same = await seed(tenant, actor);
@@ -715,7 +711,7 @@ void test("the seeded Superuser creates users over HTTP with only the runtime ro
   try {
     for (const name of ["deputy", "newcomer"]) {
       await world.admin.query(
-        "DELETE FROM jarvis.memberships WHERE tenant_id=$1 AND actor_id=$2",
+        "DELETE FROM flecs.memberships WHERE tenant_id=$1 AND actor_id=$2",
         [world.tenant, world.actors[name]],
       );
     }
@@ -777,7 +773,7 @@ void test("the seeded Superuser creates users over HTTP with only the runtime ro
     });
     assert.equal(third.status, 201, JSON.stringify(third.body));
     const memberships = await world.admin.query<{ permissions: string[] }>(
-      "SELECT permissions FROM jarvis.memberships WHERE tenant_id=$1 AND actor_id = ANY($2)",
+      "SELECT permissions FROM flecs.memberships WHERE tenant_id=$1 AND actor_id = ANY($2)",
       [world.tenant, [world.actors.newcomer, world.actors.deputy]],
     );
     assert.deepEqual(
@@ -852,7 +848,7 @@ void test("a failed run never takes the capability from an actor that became the
  * @guards Spec 5.4 step 3 and "never overwrites an existing member's permissions": the earlier read is not the protection, because anything outside the script can write a membership between the read and the upsert.
  */
 void test("the capability grant never overwrites a row that changed after the decision", async () => {
-  const { tenant, actor } = await tenantFor(["invoice.save"]);
+  const { tenant, actor } = await tenantFor(["docs.save"]);
   const changes: string[] = [];
   await onAdminConnection(async (client) => {
     await assert.rejects(
@@ -862,7 +858,7 @@ void test("the capability grant never overwrites a row that changed after the de
         /changed while the seed ran/.test(error.message),
     );
   });
-  assert.deepEqual(await membership(tenant, actor), ["invoice.save"]);
+  assert.deepEqual(await membership(tenant, actor), ["docs.save"]);
   assert.deepEqual(changes, []);
 
   for (const [held, reported] of [
@@ -900,7 +896,7 @@ void test("the feature insert never flips an operator's explicit false", async (
     );
   });
   const { rows } = await admin.query<{ enabled: boolean }>(
-    "SELECT enabled FROM jarvis.features WHERE tenant_id=$1 AND name='security.enabled'",
+    "SELECT enabled FROM flecs.features WHERE tenant_id=$1 AND name='security.enabled'",
     [off.tenant],
   );
   assert.deepEqual(rows, [{ enabled: false }]);

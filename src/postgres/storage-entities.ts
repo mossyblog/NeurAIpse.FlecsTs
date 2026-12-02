@@ -19,7 +19,7 @@ async function findNamedEntity(
   // Keep equality predicates indexable for both root and nested scopes.
   const byParent = parent === undefined ? "parent_id IS NULL" : "parent_id=$3";
   const { rows } = await q(
-    `SELECT id FROM jarvis.entities WHERE tenant_id=$1 AND name=$2 AND ${byParent}`,
+    `SELECT id FROM flecs.entities WHERE tenant_id=$1 AND name=$2 AND ${byParent}`,
     parent === undefined ? [name] : [name, parent],
   );
   return rows[0]?.id as EntityId | undefined;
@@ -39,7 +39,7 @@ async function createNamedEntityRow(
 
   const id = randomUUID();
   const result = await q(
-    `INSERT INTO jarvis.entities (tenant_id,id,name,parent_id)
+    `INSERT INTO flecs.entities (tenant_id,id,name,parent_id)
      VALUES ($1,$2,$3,$4)
      ON CONFLICT (tenant_id,parent_id,name) WHERE name IS NOT NULL DO NOTHING`,
     [id, name, parent ?? null],
@@ -68,12 +68,12 @@ async function deleteEntityRow(
   const q = tenantQuery(scope);
   const result = await q(
     `WITH RECURSIVE subtree(id) AS (
-       SELECT id FROM jarvis.entities WHERE tenant_id=$1 AND id=$2
+       SELECT id FROM flecs.entities WHERE tenant_id=$1 AND id=$2
        UNION
-       SELECT child.id FROM jarvis.entities child JOIN subtree parent
+       SELECT child.id FROM flecs.entities child JOIN subtree parent
          ON child.tenant_id=$1 AND child.parent_id=parent.id
      )
-     DELETE FROM jarvis.entities WHERE tenant_id=$1 AND id=$2 AND NOT EXISTS (
+     DELETE FROM flecs.entities WHERE tenant_id=$1 AND id=$2 AND NOT EXISTS (
        SELECT 1 FROM subtree WHERE NOT (id=ANY($3::uuid[]))
      )`,
     [id, guarded],
@@ -112,27 +112,25 @@ export function entityStorage(
     deleteEntity: (id, guarded) => deleteEntityRow(scope, id, guarded),
     async getEntityName(id) {
       const { rows } = await q(
-        "SELECT name FROM jarvis.entities WHERE tenant_id=$1 AND id=$2",
+        "SELECT name FROM flecs.entities WHERE tenant_id=$1 AND id=$2",
         [id],
       );
       return (rows[0]?.name ?? undefined) as string | undefined;
     },
     async setEntityName(id, name) {
       await q(
-        "UPDATE jarvis.entities SET name=$3 WHERE tenant_id=$1 AND id=$2",
+        "UPDATE flecs.entities SET name=$3 WHERE tenant_id=$1 AND id=$2",
         [id, name],
       );
     },
     async createEntity(suppliedId) {
       const id = suppliedId ?? randomUUID();
-      await q("INSERT INTO jarvis.entities (tenant_id,id) VALUES ($1,$2)", [
-        id,
-      ]);
+      await q("INSERT INTO flecs.entities (tenant_id,id) VALUES ($1,$2)", [id]);
       return id;
     },
     async archiveEntity(id) {
       const result = await q(
-        `UPDATE jarvis.entities SET archived_at = now()
+        `UPDATE flecs.entities SET archived_at = now()
          WHERE tenant_id=$1 AND id=$2 AND archived_at IS NULL`,
         [id],
       );
@@ -140,7 +138,7 @@ export function entityStorage(
     },
     async restoreEntity(id) {
       const result = await q(
-        `UPDATE jarvis.entities SET archived_at = NULL
+        `UPDATE flecs.entities SET archived_at = NULL
          WHERE tenant_id=$1 AND id=$2 AND archived_at IS NOT NULL`,
         [id],
       );
@@ -149,14 +147,14 @@ export function entityStorage(
     async isArchived(id) {
       const { rows } = await q(
         `SELECT archived_at IS NOT NULL AS archived
-         FROM jarvis.entities WHERE tenant_id=$1 AND id=$2`,
+         FROM flecs.entities WHERE tenant_id=$1 AND id=$2`,
         [id],
       );
       return rows[0]?.archived === true;
     },
     async entityExists(id) {
       return !!(
-        await q("SELECT 1 FROM jarvis.entities WHERE tenant_id=$1 AND id=$2", [
+        await q("SELECT 1 FROM flecs.entities WHERE tenant_id=$1 AND id=$2", [
           id,
         ])
       ).rowCount;
@@ -167,12 +165,12 @@ export function entityStorage(
 async function readTypeEntries(scope: TenantScope, id: EntityId) {
   const q = tenantQuery(scope);
   const { rows } = await q(
-    `SELECT 'tag' AS kind, name, NULL::uuid AS target FROM jarvis.tags WHERE tenant_id=$1 AND entity_id=$2
-     UNION ALL SELECT 'component', name, NULL::uuid FROM jarvis.components WHERE tenant_id=$1 AND entity_id=$2
-     UNION ALL SELECT 'relationship', relationship, target FROM jarvis.edges WHERE tenant_id=$1 AND source=$2
-     UNION ALL SELECT 'componentPair', component, target FROM jarvis.pair_values WHERE tenant_id=$1 AND source=$2
-     UNION ALL SELECT 'relationship', 'ChildOf', parent_id FROM jarvis.entities WHERE tenant_id=$1 AND id=$2 AND parent_id IS NOT NULL
-     UNION ALL SELECT 'name', NULL, NULL::uuid FROM jarvis.entities WHERE tenant_id=$1 AND id=$2 AND name IS NOT NULL`,
+    `SELECT 'tag' AS kind, name, NULL::uuid AS target FROM flecs.tags WHERE tenant_id=$1 AND entity_id=$2
+     UNION ALL SELECT 'component', name, NULL::uuid FROM flecs.components WHERE tenant_id=$1 AND entity_id=$2
+     UNION ALL SELECT 'relationship', relationship, target FROM flecs.edges WHERE tenant_id=$1 AND source=$2
+     UNION ALL SELECT 'componentPair', component, target FROM flecs.pair_values WHERE tenant_id=$1 AND source=$2
+     UNION ALL SELECT 'relationship', 'ChildOf', parent_id FROM flecs.entities WHERE tenant_id=$1 AND id=$2 AND parent_id IS NOT NULL
+     UNION ALL SELECT 'name', NULL, NULL::uuid FROM flecs.entities WHERE tenant_id=$1 AND id=$2 AND name IS NOT NULL`,
     [id],
   );
   return rows.map((row) =>
@@ -208,12 +206,12 @@ async function loadEntitySnapshots(
        e.archived_at::text AS "archivedAt",
        coalesce((
          SELECT array_agg(t.name ORDER BY t.name COLLATE "C")
-         FROM jarvis.tags t
+         FROM flecs.tags t
          WHERE t.tenant_id=$1 AND t.entity_id=e.id
        ), ARRAY[]::text[]) AS tags,
        coalesce((
          SELECT jsonb_object_agg(comp.name, comp.value)
-         FROM jarvis.components comp
+         FROM flecs.components comp
          WHERE comp.tenant_id=$1 AND comp.entity_id=e.id
            AND ($3::text[] IS NULL OR comp.name = ANY($3::text[]))
        ), '{}'::jsonb) AS components,
@@ -223,15 +221,15 @@ async function loadEntitySnapshots(
            SELECT
              ed.relationship,
              jsonb_agg(ed.target ORDER BY ${creationOrder("target")}) AS targets
-           FROM jarvis.edges ed
-           JOIN jarvis.entities target
+           FROM flecs.edges ed
+           JOIN flecs.entities target
              ON target.tenant_id=ed.tenant_id AND target.id=ed.target
            WHERE ed.tenant_id=$1 AND ed.source=e.id
              AND ($4::text[] IS NULL OR ed.relationship = ANY($4::text[]))
            GROUP BY ed.relationship
          ) edge_grp
        ), '{}'::jsonb) AS edges
-     FROM jarvis.entities e
+     FROM flecs.entities e
      WHERE e.tenant_id=$1 AND e.id = ANY($2::uuid[])
      ORDER BY ${creationOrder("e")}`,
     [unique, compFilter, relFilter],

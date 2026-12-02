@@ -6,14 +6,15 @@ import type {
   StorageTransaction,
 } from "../ecs/storage";
 import { provisionedStorage } from "./provisioned-storage";
+import type { PostgresSchemaConfig } from "./schema";
 import { scopedStorage } from "./storage";
 import type { OperationAccess, PostgresExtensionFactory } from "./storage";
 import { AccessError, StorageConflict } from "../ecs/errors";
 
-const destructedMarkerKey = "$jarvisDestructedResult";
+const destructedMarkerKey = "$flecsDestructedResult";
 
 type DestructedResultEnvelope = Readonly<{
-  $jarvisDestructedResult: true;
+  $flecsDestructedResult: true;
   id: string;
   payload?: unknown;
 }>;
@@ -69,7 +70,7 @@ async function replayReceipt<R extends string | CommandResult<unknown>>(
   const receipt = await c.query(
     `SELECT input_hash, result_id, result_payload,
             result_payload IS NOT NULL AS has_payload
-           FROM jarvis.receipts
+           FROM flecs.receipts
            WHERE tenant_id = $1 AND actor_id = $2 AND command = $3 AND key = $4`,
     [...args],
   );
@@ -163,7 +164,7 @@ async function executeAndStoreReceipt<
         ...(resultPayload !== undefined ? { payload: resultPayload } : {}),
       });
   await c.query(
-    "UPDATE jarvis.receipts SET result_id=$5, result_payload=$6::jsonb WHERE tenant_id=$1 AND actor_id=$2 AND command=$3 AND key=$4",
+    "UPDATE flecs.receipts SET result_id=$5, result_payload=$6::jsonb WHERE tenant_id=$1 AND actor_id=$2 AND command=$3 AND key=$4",
     [...args, storedId, storedPayload],
   );
   return executed;
@@ -191,22 +192,36 @@ export async function executeReceipt<R extends string | CommandResult<unknown>>(
   operationAccess?: OperationAccess,
   provisioning?: boolean,
   extensions?: Readonly<Record<string, PostgresExtensionFactory>>,
+  db?: PostgresSchemaConfig,
+  extensionClient?: PoolClient,
 ): Promise<R> {
   const args = [tenant, actor, options.command, options.key];
   const claim = await c.query(
-    `INSERT INTO jarvis.receipts (tenant_id, actor_id, command, key, input_hash)
+    `INSERT INTO flecs.receipts (tenant_id, actor_id, command, key, input_hash)
              VALUES ($1, $2, $3, $4, $5)
              ON CONFLICT DO NOTHING RETURNING key`,
     [...args, inputHash],
   );
-  return (provisioning ? provisionedStorage : scopedStorage)(
-    c,
-    tenant,
-    (tx) =>
-      claim.rowCount
-        ? executeAndStoreReceipt(c, tx, args, options, execute)
-        : replayReceipt(c, tx, args, options, inputHash),
-    operationAccess,
-    extensions,
-  );
+  const work = (tx: StorageTransaction): Promise<R> =>
+    claim.rowCount
+      ? executeAndStoreReceipt(c, tx, args, options, execute)
+      : replayReceipt(c, tx, args, options, inputHash);
+  return provisioning
+    ? provisionedStorage(
+        c,
+        tenant,
+        work,
+        operationAccess,
+        extensions,
+        db,
+        extensionClient,
+      )
+    : scopedStorage(
+        c,
+        tenant,
+        work,
+        operationAccess,
+        extensions,
+        extensionClient,
+      );
 }

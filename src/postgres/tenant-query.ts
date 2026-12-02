@@ -5,7 +5,7 @@ export type TenantScope = Readonly<{ client: PoolClient; tenant: string }>;
 
 /** SQL expression reading the transaction-local actor identity set by the adapter. */
 export const actorSettingSql =
-  "nullif(current_setting('jarvis.actor_id', true), '')::uuid";
+  "nullif(current_setting('flecs.actor_id', true), '')::uuid";
 
 /** Shared entity ordering: creation ordinal (legacy NULLs first), then id. */
 export const creationOrder = (alias: string) =>
@@ -33,7 +33,7 @@ export async function lockEntityRows(
   ids: readonly string[],
 ): Promise<number> {
   const result = await tenantQuery(scope)(
-    "SELECT id FROM jarvis.entities WHERE tenant_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR NO KEY UPDATE",
+    "SELECT id FROM flecs.entities WHERE tenant_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR NO KEY UPDATE",
     [ids],
   );
   return result.rowCount ?? 0;

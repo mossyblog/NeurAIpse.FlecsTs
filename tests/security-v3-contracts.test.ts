@@ -262,7 +262,7 @@ void test("security v3 model and policy schemas validate invariants and defaults
     accessRuleSpecSchema.safeParse({
       effect: "allow",
       priority: 100,
-      scope: { kind: "module", area: "finance", module: "invoicing" },
+      scope: { kind: "module", area: "finance", module: "documents" },
       verbs: ["view"],
       expiresAt: at,
       note: "Read-only finance access",
@@ -339,7 +339,7 @@ void test("security v3 model and policy schemas validate invariants and defaults
   assert.equal(
     accessCheckResultSchema.safeParse({
       actor: randomUUID(),
-      action: "invoice.read",
+      action: "docs.read",
       allowed: true,
       state: "active",
       steps: [
@@ -425,8 +425,7 @@ void test("security v3 rule, choice and discovery contracts validate cleanly", (
     true,
   );
   assert.equal(
-    securityAccessCheckPlan.safeParse({ actor, action: "invoice.read" })
-      .success,
+    securityAccessCheckPlan.safeParse({ actor, action: "docs.read" }).success,
     true,
   );
   assert.equal(

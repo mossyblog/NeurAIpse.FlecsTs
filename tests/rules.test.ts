@@ -256,7 +256,7 @@ void test("absent or mistyped facts resolve nothing and the default is outside",
 
 /**
  * @intent All six operators order numbers correctly at, below and above the operand, with negative and fractional values.
- * @guards Operator semantics ported from synapse.api Comparison: an off-by-one boundary (less vs lessOrEqual) would admit or exclude the wrong subjects.
+ * @guards Numeric comparison operator semantics: an off-by-one boundary (less vs lessOrEqual) would admit or exclude the wrong subjects.
  */
 void test("numeric operators order around the operand", () => {
   const table: [Operator, number, boolean][] = [

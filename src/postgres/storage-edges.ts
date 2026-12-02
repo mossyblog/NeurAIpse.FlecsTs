@@ -35,15 +35,15 @@ async function matchTargets(
     const { rows } = await q(
       tags.length
         ? `SELECT e.parent_id AS target
-               FROM jarvis.entities AS e
+               FROM flecs.entities AS e
                WHERE e.tenant_id=$1 AND e.id=$2 AND e.parent_id IS NOT NULL
                  AND (
                    SELECT count(DISTINCT t.name)
-                   FROM jarvis.tags AS t
+                   FROM flecs.tags AS t
                    WHERE t.tenant_id=$1 AND t.entity_id=e.id AND t.name=ANY($3::text[])
                  ) = $4`
         : `SELECT parent_id AS target
-               FROM jarvis.entities
+               FROM flecs.entities
                WHERE tenant_id=$1 AND id=$2 AND parent_id IS NOT NULL`,
       tags.length ? [id, tags, tags.length] : [id],
     );
@@ -53,19 +53,19 @@ async function matchTargets(
   const { rows } = await q(
     tags.length
       ? `SELECT edge.target, target.creation_ordinal
-             FROM jarvis.edges AS edge
-             JOIN jarvis.entities AS target
+             FROM flecs.edges AS edge
+             JOIN flecs.entities AS target
                ON target.tenant_id=edge.tenant_id AND target.id=edge.target
              WHERE edge.tenant_id=$1 AND edge.source=$2 AND edge.relationship=$3
                AND (
                  SELECT count(DISTINCT t.name)
-                 FROM jarvis.tags AS t
+                 FROM flecs.tags AS t
                  WHERE t.tenant_id=$1 AND t.entity_id=edge.source AND t.name=ANY($4::text[])
                ) = $5
              ORDER BY ${creationOrder("target")}`
       : `SELECT edge.target, target.creation_ordinal
-             FROM jarvis.edges AS edge
-             JOIN jarvis.entities AS target
+             FROM flecs.edges AS edge
+             JOIN flecs.entities AS target
                ON target.tenant_id=edge.tenant_id AND target.id=edge.target
              WHERE edge.tenant_id=$1 AND edge.source=$2 AND edge.relationship=$3
              ORDER BY ${creationOrder("target")}`,
@@ -85,7 +85,7 @@ async function hasEdgeRow(
   if (rel === childOfName) {
     return !!(
       await q(
-        "SELECT 1 FROM jarvis.entities WHERE tenant_id=$1 AND id=$2 AND parent_id=$3",
+        "SELECT 1 FROM flecs.entities WHERE tenant_id=$1 AND id=$2 AND parent_id=$3",
         [source, target],
       )
     ).rowCount;
@@ -93,7 +93,7 @@ async function hasEdgeRow(
 
   return !!(
     await q(
-      "SELECT 1 FROM jarvis.edges WHERE tenant_id=$1 AND source=$2 AND relationship=$3 AND target=$4",
+      "SELECT 1 FROM flecs.edges WHERE tenant_id=$1 AND source=$2 AND relationship=$3 AND target=$4",
       [source, rel, target],
     )
   ).rowCount;
@@ -108,15 +108,15 @@ async function listTargets(
 
   if (rel === childOfName) {
     const { rows } = await q(
-      "SELECT parent_id FROM jarvis.entities WHERE tenant_id=$1 AND id=$2 AND parent_id IS NOT NULL",
+      "SELECT parent_id FROM flecs.entities WHERE tenant_id=$1 AND id=$2 AND parent_id IS NOT NULL",
       [source],
     );
     return rows.map((row) => row.parent_id);
   }
 
   const { rows } = await q(
-    `SELECT edge.target, target.creation_ordinal FROM jarvis.edges AS edge
-     JOIN jarvis.entities AS target ON target.tenant_id=edge.tenant_id AND target.id=edge.target
+    `SELECT edge.target, target.creation_ordinal FROM flecs.edges AS edge
+     JOIN flecs.entities AS target ON target.tenant_id=edge.tenant_id AND target.id=edge.target
      WHERE edge.tenant_id=$1 AND edge.source=$2 AND edge.relationship=$3
      ORDER BY ${creationOrder("target")}`,
     [source, rel],
@@ -150,7 +150,7 @@ export function edgeStorage(
       }
 
       await q(
-        "INSERT INTO jarvis.edges (tenant_id,source,relationship,target) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+        "INSERT INTO flecs.edges (tenant_id,source,relationship,target) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
         [source, rel, target],
       );
     },
@@ -161,7 +161,7 @@ export function edgeStorage(
       }
 
       await q(
-        "DELETE FROM jarvis.edges WHERE tenant_id=$1 AND source=$2 AND relationship=$3 AND target=$4",
+        "DELETE FROM flecs.edges WHERE tenant_id=$1 AND source=$2 AND relationship=$3 AND target=$4",
         [source, rel, target],
       );
     },

@@ -22,12 +22,12 @@ import { createEcs } from "../src/ecs/runtime";
 import { Registry } from "../src/ecs/registry";
 import { registerSecurityDefinitions } from "../src/security/data";
 
-const runtimeUrl = process.env.JARVIS_RUNTIME_URL;
-const adminUrl = process.env.JARVIS_ADMIN_URL;
+const runtimeUrl = process.env.FLECS_RUNTIME_URL;
+const adminUrl = process.env.FLECS_ADMIN_URL;
 
 if (!runtimeUrl || !adminUrl) {
   throw new Error(
-    "JARVIS_RUNTIME_URL and JARVIS_ADMIN_URL are required for custom guard integration",
+    "FLECS_RUNTIME_URL and FLECS_ADMIN_URL are required for custom guard integration",
   );
 }
 
@@ -111,11 +111,11 @@ async function seedUndelegatedOperator(runtime: Pool, admin: Pool) {
     credential === "operator" ? operator : null;
 
   await admin.query(
-    "INSERT INTO jarvis.memberships VALUES ($1,$2,ARRAY['security.suspend'])",
+    "INSERT INTO flecs.memberships VALUES ($1,$2,ARRAY['security.suspend'])",
     [tenant, operator],
   );
   await admin.query(
-    "INSERT INTO jarvis.features VALUES ($1,'security.enabled',true)",
+    "INSERT INTO flecs.features VALUES ($1,'security.enabled',true)",
     [tenant],
   );
 
@@ -132,7 +132,7 @@ async function seedUndelegatedOperator(runtime: Pool, admin: Pool) {
   });
 
   await admin.query(
-    "INSERT INTO jarvis.resource_grants (tenant_id,actor_id,resource_id,permission) VALUES ($1,$2,$3,'security.suspend')",
+    "INSERT INTO flecs.resource_grants (tenant_id,actor_id,resource_id,permission) VALUES ($1,$2,$3,'security.suspend')",
     [tenant, operator, subject],
   );
   return { tenant, target, subject, verify };
@@ -140,7 +140,7 @@ async function seedUndelegatedOperator(runtime: Pool, admin: Pool) {
 
 async function suspensionState(admin: Pool, tenant: string, subject: string) {
   const { rows } = await admin.query<{ count: string }>(
-    "SELECT count(*) FROM jarvis.components WHERE tenant_id=$1 AND entity_id=$2 AND value #>> '{}' = 'suspended'",
+    "SELECT count(*) FROM flecs.components WHERE tenant_id=$1 AND entity_id=$2 AND value #>> '{}' = 'suspended'",
     [tenant, subject],
   );
   return Number(rows[0]?.count);
@@ -200,18 +200,18 @@ async function seedItemsMember(admin: Pool) {
     credential === "fixture" ? actor : null;
 
   await admin.query(
-    "INSERT INTO jarvis.memberships (tenant_id,actor_id,permissions) VALUES ($1,$2,$3)",
+    "INSERT INTO flecs.memberships (tenant_id,actor_id,permissions) VALUES ($1,$2,$3)",
     [tenant, actor, ["items.save", "items.read"]],
   );
   await admin.query(
-    "INSERT INTO jarvis.features (tenant_id,name,enabled) VALUES ($1,'items.enabled',true)",
+    "INSERT INTO flecs.features (tenant_id,name,enabled) VALUES ($1,'items.enabled',true)",
     [tenant],
   );
   const count = async () =>
     Number(
       (
         await admin.query<{ count: string }>(
-          "SELECT count(*) FROM jarvis.tags WHERE tenant_id=$1 AND name='Item'",
+          "SELECT count(*) FROM flecs.tags WHERE tenant_id=$1 AND name='Item'",
           [tenant],
         )
       ).rows[0]?.count,

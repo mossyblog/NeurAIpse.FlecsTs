@@ -36,7 +36,7 @@ import {
 } from "../data";
 import type { SecurityDefinitions } from "../data";
 
-/** Exact lowercase UUID pattern matching `jarvis.security_superuser_actors()`. */
+/** Exact lowercase UUID pattern matching `flecs.security_superuser_actors()`. */
 const lowercaseUuid =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -286,7 +286,7 @@ export function isDefaultAssignment(value: Assignment): boolean {
 
 /**
  * Whether the stored `Assignment` of a `Receives` edge to the Superuser role makes its holder a Superuser,
- * matching `jarvis.security_superuser_actors()`.
+ * matching `flecs.security_superuser_actors()`.
  */
 export function isSuperuserGrant(stored: Assignment | undefined): boolean {
   return (

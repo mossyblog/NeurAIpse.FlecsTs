@@ -1140,7 +1140,7 @@ void test("system writes flush at the system boundary and the next system sees t
 
 /**
  * @intent `subjects` restricts a system to those entities, a system with a non-empty query and no rows does not run, a task system with no terms runs once with no rows, and optional terms are bound when present.
- * @guards Systems keep the Transaction schedule's run semantics (subject pinning, skip-on-empty, task systems, optional terms) that invoiceLines depends on.
+ * @guards Systems keep the Transaction schedule's run semantics (subject pinning, skip-on-empty, task systems, optional terms) that downstream module schedules depend on.
  */
 void test("systems honour subjects, skip empty matches, run task systems and bind optional terms", async () => {
   const { registry, Count, Rating } = surfaceVocabulary();

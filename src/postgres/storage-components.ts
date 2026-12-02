@@ -19,7 +19,7 @@ export function componentStorage(
   return {
     async initializeComponent(id, component, value) {
       const result = await q(
-        `INSERT INTO jarvis.components (tenant_id,entity_id,name,value) VALUES ($1,$2,$3,$4::jsonb)
+        `INSERT INTO flecs.components (tenant_id,entity_id,name,value) VALUES ($1,$2,$3,$4::jsonb)
          ON CONFLICT (tenant_id,entity_id,name) DO NOTHING`,
         [id, component, JSON.stringify(value)],
       );
@@ -34,7 +34,7 @@ export function componentStorage(
      */
     async setComponent(id, name, value) {
       await q(
-        "INSERT INTO jarvis.components (tenant_id,entity_id,name,value) VALUES ($1,$2,$3,$4::jsonb) ON CONFLICT (tenant_id,entity_id,name) DO UPDATE SET value=excluded.value",
+        "INSERT INTO flecs.components (tenant_id,entity_id,name,value) VALUES ($1,$2,$3,$4::jsonb) ON CONFLICT (tenant_id,entity_id,name) DO UPDATE SET value=excluded.value",
         [id, name, JSON.stringify(value)],
       );
     },
@@ -47,7 +47,7 @@ export function componentStorage(
     async getComponent(id, name) {
       return (
         await q(
-          "SELECT value FROM jarvis.components WHERE tenant_id=$1 AND entity_id=$2 AND name=$3",
+          "SELECT value FROM flecs.components WHERE tenant_id=$1 AND entity_id=$2 AND name=$3",
           [id, name],
         )
       ).rows[0]?.value;
@@ -60,7 +60,7 @@ export function componentStorage(
      */
     async removeComponent(id, name) {
       await q(
-        "DELETE FROM jarvis.components WHERE tenant_id=$1 AND entity_id=$2 AND name=$3",
+        "DELETE FROM flecs.components WHERE tenant_id=$1 AND entity_id=$2 AND name=$3",
         [id, name],
       );
     },
@@ -86,7 +86,7 @@ export function tagStorage(
     async addTag(id, tag) {
       return !!(
         await q(
-          "INSERT INTO jarvis.tags (tenant_id,entity_id,name) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
+          "INSERT INTO flecs.tags (tenant_id,entity_id,name) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
           [id, tag],
         )
       ).rowCount;
@@ -100,7 +100,7 @@ export function tagStorage(
     async hasTag(id, tag) {
       return !!(
         await q(
-          "SELECT 1 FROM jarvis.tags WHERE tenant_id=$1 AND entity_id=$2 AND name=$3",
+          "SELECT 1 FROM flecs.tags WHERE tenant_id=$1 AND entity_id=$2 AND name=$3",
           [id, tag],
         )
       ).rowCount;
@@ -113,7 +113,7 @@ export function tagStorage(
      */
     async removeTag(id, tag) {
       await q(
-        "DELETE FROM jarvis.tags WHERE tenant_id=$1 AND entity_id=$2 AND name=$3",
+        "DELETE FROM flecs.tags WHERE tenant_id=$1 AND entity_id=$2 AND name=$3",
         [id, tag],
       );
     },
@@ -140,7 +140,7 @@ export function pairStorage(
   return {
     async initializePair(source, component, target, value) {
       const result = await q(
-        `INSERT INTO jarvis.pair_values (tenant_id,source,component,target,value) VALUES ($1,$2,$3,$4,$5::jsonb)
+        `INSERT INTO flecs.pair_values (tenant_id,source,component,target,value) VALUES ($1,$2,$3,$4,$5::jsonb)
          ON CONFLICT (tenant_id,source,component,target) DO NOTHING`,
         [source, component, target, JSON.stringify(value)],
       );
@@ -149,7 +149,7 @@ export function pairStorage(
     async queryPairs(component, affected) {
       return (
         await q(
-          `SELECT source, target, value FROM jarvis.pair_values
+          `SELECT source, target, value FROM flecs.pair_values
              WHERE tenant_id=$1 AND component=$2
              ${affected ? "AND (source=ANY($3::uuid[]) OR target=ANY($3::uuid[]))" : ""}
              ORDER BY source, target`,
@@ -163,28 +163,28 @@ export function pairStorage(
     },
     async setPair(source, component, target, value) {
       await q(
-        "INSERT INTO jarvis.pair_values (tenant_id,source,component,target,value) VALUES ($1,$2,$3,$4,$5::jsonb) ON CONFLICT (tenant_id,source,component,target) DO UPDATE SET value=excluded.value",
+        "INSERT INTO flecs.pair_values (tenant_id,source,component,target,value) VALUES ($1,$2,$3,$4,$5::jsonb) ON CONFLICT (tenant_id,source,component,target) DO UPDATE SET value=excluded.value",
         [source, component, target, JSON.stringify(value)],
       );
     },
     async getPair(source, component, target) {
       return (
         await q(
-          "SELECT value FROM jarvis.pair_values WHERE tenant_id=$1 AND source=$2 AND component=$3 AND target=$4",
+          "SELECT value FROM flecs.pair_values WHERE tenant_id=$1 AND source=$2 AND component=$3 AND target=$4",
           [source, component, target],
         )
       ).rows[0]?.value;
     },
     async removePair(source, component, target) {
       await q(
-        "DELETE FROM jarvis.pair_values WHERE tenant_id=$1 AND source=$2 AND component=$3 AND target=$4",
+        "DELETE FROM flecs.pair_values WHERE tenant_id=$1 AND source=$2 AND component=$3 AND target=$4",
         [source, component, target],
       );
     },
     async pairTargets(source, component) {
       const { rows } = await q(
-        `SELECT pair.target, target.creation_ordinal FROM jarvis.pair_values AS pair
-         JOIN jarvis.entities AS target ON target.tenant_id=pair.tenant_id AND target.id=pair.target
+        `SELECT pair.target, target.creation_ordinal FROM flecs.pair_values AS pair
+         JOIN flecs.entities AS target ON target.tenant_id=pair.tenant_id AND target.id=pair.target
          WHERE pair.tenant_id=$1 AND pair.source=$2 AND pair.component=$3
          ORDER BY ${creationOrder("target")}`,
         [source, component],

@@ -26,12 +26,12 @@ async function ancestorChain(scope: TenantScope, start: EntityId) {
   const q = tenantQuery(scope);
   const { rows } = await q(
     `WITH RECURSIVE chain(id, parent_id, depth) AS (
-         SELECT id, parent_id, 1 FROM jarvis.entities
+         SELECT id, parent_id, 1 FROM flecs.entities
            WHERE tenant_id=$1 AND id=$2
          UNION ALL
          SELECT e.id, e.parent_id, chain.depth + 1
            FROM chain CROSS JOIN LATERAL (
-             SELECT id, parent_id FROM jarvis.entities
+             SELECT id, parent_id FROM flecs.entities
                WHERE tenant_id=$1 AND id=chain.parent_id LIMIT 1
            ) e
            WHERE chain.depth < $3
@@ -88,10 +88,10 @@ async function reparent(
       // whether the parent changed cannot be stale.
       const result = await q(
         `WITH current AS (
-             SELECT parent_id FROM jarvis.entities
+             SELECT parent_id FROM flecs.entities
              WHERE tenant_id=$1 AND id=$2 FOR NO KEY UPDATE
            )
-           UPDATE jarvis.entities e SET parent_id=$3
+           UPDATE flecs.entities e SET parent_id=$3
            FROM current
            WHERE e.tenant_id=$1 AND e.id=$2
            RETURNING current.parent_id AS previous`,
@@ -121,7 +121,7 @@ async function reparent(
 async function detach(scope: TenantScope, child: EntityId, parent: EntityId) {
   const q = tenantQuery(scope);
   await q(
-    "UPDATE jarvis.entities SET parent_id=NULL WHERE tenant_id=$1 AND id=$2 AND parent_id=$3",
+    "UPDATE flecs.entities SET parent_id=NULL WHERE tenant_id=$1 AND id=$2 AND parent_id=$3",
     [child, parent],
   );
 }
@@ -136,7 +136,7 @@ export function hierarchyStorage(scope: TenantScope): HierarchyStorage {
   return {
     async childIds(parent) {
       const { rows } = await q(
-        `SELECT e.id FROM jarvis.entities e WHERE e.tenant_id=$1 AND e.parent_id=$2 ORDER BY ${creationOrder("e")}`,
+        `SELECT e.id FROM flecs.entities e WHERE e.tenant_id=$1 AND e.parent_id=$2 ORDER BY ${creationOrder("e")}`,
         [parent],
       );
       return rows.map((row) => row.id);

@@ -8,22 +8,40 @@ import { z } from "zod";
 import { postgresAdapter } from "../src/postgres";
 import { AccessError, createEcsEngine, externalId, defineSlice } from "../src";
 
-const adminUrl = process.env.JARVIS_ADMIN_URL;
-const runtimeUrl = process.env.JARVIS_RUNTIME_URL;
+const adminUrl = process.env.FLECS_ADMIN_URL;
+const runtimeUrl = process.env.FLECS_RUNTIME_URL;
 
 if (!adminUrl || !runtimeUrl) {
   throw new Error(
-    "JARVIS_ADMIN_URL and JARVIS_RUNTIME_URL are required; integration tests never skip",
+    "FLECS_ADMIN_URL and FLECS_RUNTIME_URL are required; integration tests never skip",
   );
 }
 
-/**
- * The seed below targets the schema as it stood before this migration. Every
- * migration from here to the newest file (including ones added later) is
- * applied after seeding, so new forward migrations join the upgrade path
- * without editing this harness.
- */
-const firstUpgradeMigration = "20261121010000_perf_and_concurrency.sql";
+const baselineMigration = "001_flecs_core.sql";
+
+const syntheticForwardMigrations: readonly Readonly<{
+  name: string;
+  sql: string;
+}>[] = [
+  {
+    name: "901_synthetic_forward_ddl.sql",
+    sql: `
+      BEGIN;
+      ALTER TABLE flecs.entities ADD COLUMN IF NOT EXISTS upgrade_note text;
+      UPDATE flecs.entities SET upgrade_note = 'seeded' WHERE name = 'SeededEntity';
+      COMMIT;
+    `,
+  },
+  {
+    name: "902_synthetic_online_index.sql",
+    sql: `
+      CREATE INDEX CONCURRENTLY IF NOT EXISTS components_tenant_entity_name_online
+        ON flecs.components (tenant_id, entity_id, name);
+      CREATE INDEX CONCURRENTLY IF NOT EXISTS receipts_tenant_created_online
+        ON flecs.receipts (tenant_id, created_at);
+    `,
+  },
+];
 
 function withDatabase(connectionString: string, databaseName: string): string {
   const parsed = new URL(connectionString);
@@ -33,22 +51,22 @@ function withDatabase(connectionString: string, databaseName: string): string {
 
 type Uuid = ReturnType<typeof randomUUID>;
 
-type LegacyTenant = Readonly<{
+type SeededTenant = Readonly<{
   tenant: string;
   actor: string;
   entity: string;
   receiptKey: Uuid;
-  cursor: string;
+  staleCursor: string;
 }>;
 
 type Upgraded = Readonly<{
   runtime: Pool;
   admin: Pool;
   tenants: Record<
-    "reader" | "streams" | "backfilled" | "publisher" | "mutator" | "destroyer",
-    LegacyTenant
+    "reader" | "streams" | "publisher" | "mutator" | "destroyer",
+    SeededTenant
   >;
-  nonTransactionalFiles: string[];
+  nonTransactionalFiles: ReadonlyArray<{ name: string; sql: string }>;
   largeBlob: string;
 }>;
 
@@ -66,67 +84,68 @@ after(async () => {
 });
 
 /**
- * Seed one live tenant under the pre-upgrade schema: an entity with a >4KB
- * JSONB component, a stream head, view, journal events and cursor, and a
- * receipt for the entity.
- * @param client - Owner connection to the legacy-schema database.
+ * Seed one live tenant under the baseline schema: an entity with a >4 KB
+ * JSONB component, a stream head, view, journal events and cursor behind the
+ * replay floor, and a receipt for the entity.
+ * @param client - Owner connection to the baseline-schema database.
  * @returns The ids the upgrade tests look up afterwards.
  */
-async function seedLegacyTenant(client: PoolClient): Promise<LegacyTenant> {
+async function seedBaselineTenant(client: PoolClient): Promise<SeededTenant> {
   const tenant = randomUUID();
   const actor = randomUUID();
   const entity = randomUUID();
   const receiptKey = randomUUID();
-  const cursor = randomUUID();
+  const staleCursor = randomUUID();
   await client.query(
-    "INSERT INTO jarvis.memberships (tenant_id, actor_id, permissions) VALUES ($1,$2,ARRAY['upg.write','upg.read'])",
+    "INSERT INTO flecs.memberships (tenant_id, actor_id, permissions) VALUES ($1,$2,ARRAY['upg.write','upg.read'])",
     [tenant, actor],
   );
   await client.query(
-    "INSERT INTO jarvis.features (tenant_id, name, enabled) VALUES ($1,'upg.enabled',true)",
+    "INSERT INTO flecs.features (tenant_id, name, enabled) VALUES ($1,'upg.enabled',true)",
     [tenant],
   );
   await client.query(
-    "INSERT INTO jarvis.entities (tenant_id, id, name) VALUES ($1,$2,'SeededEntity')",
+    "INSERT INTO flecs.entities (tenant_id, id, name) VALUES ($1,$2,'SeededEntity')",
     [tenant, entity],
   );
   await client.query(
-    "INSERT INTO jarvis.components (tenant_id, entity_id, name, value) VALUES ($1,$2,'LargePayload',$3::jsonb)",
+    "INSERT INTO flecs.components (tenant_id, entity_id, name, value) VALUES ($1,$2,'LargePayload',$3::jsonb)",
     [tenant, entity, JSON.stringify({ externalRef: largeBlob })],
   );
   await client.query(
-    "INSERT INTO jarvis.stream_heads (tenant_id, position, visibility, replay_floor) VALUES ($1,7,1,0) ON CONFLICT (tenant_id) DO UPDATE SET position=7, replay_floor=0",
+    "INSERT INTO flecs.stream_heads (tenant_id, position, visibility, replay_floor) VALUES ($1,7,1,0) ON CONFLICT (tenant_id) DO UPDATE SET position=7, replay_floor=0",
     [tenant],
   );
   await client.query(
-    "INSERT INTO jarvis.stream_views (tenant_id, view_key, value) VALUES ($1,'upg.view:1',$2::jsonb)",
+    "INSERT INTO flecs.stream_views (tenant_id, view_key, value, position, replay_floor) VALUES ($1,'upg.view:1',$2::jsonb,7,5)",
     [tenant, JSON.stringify({ step: 2 })],
   );
   await client.query(
-    "INSERT INTO jarvis.stream_events (tenant_id, position, view_key, previous, value) VALUES ($1,4,'upg.view:1',NULL,$2::jsonb),($1,7,'upg.view:1',$2::jsonb,$3::jsonb)",
+    "INSERT INTO flecs.stream_events (tenant_id, position, view_key, previous, value) VALUES ($1,6,'upg.view:1',NULL,$2::jsonb),($1,7,'upg.view:1',$2::jsonb,$3::jsonb)",
     [tenant, JSON.stringify({ step: 1 }), JSON.stringify({ step: 2 })],
   );
   await client.query(
-    "INSERT INTO jarvis.stream_cursors (tenant_id, actor_id, view_key, cursor, visibility, position) VALUES ($1,$2,'upg.view:1',$3,1,7)",
-    [tenant, actor, cursor],
+    "INSERT INTO flecs.stream_cursors (tenant_id, actor_id, view_key, cursor, visibility, position) VALUES ($1,$2,'upg.view:1',$3,1,4)",
+    [tenant, actor, staleCursor],
   );
   await client.query(
-    "INSERT INTO jarvis.receipts (tenant_id, actor_id, command, key, input_hash, result_id) VALUES ($1,$2,'upg.seed',$3,$4,$5)",
+    "INSERT INTO flecs.receipts (tenant_id, actor_id, command, key, input_hash, result_id) VALUES ($1,$2,'upg.seed',$3,$4,$5)",
     [tenant, actor, receiptKey, legacyInputHash, entity],
   );
 
-  return { tenant, actor, entity, receiptKey, cursor };
+  return { tenant, actor, entity, receiptKey, staleCursor };
 }
 
 /**
- * Build the upgraded database once: apply the legacy migrations, seed live
- * tenants, then apply every later migration the way production does.
+ * Build the upgraded database once: apply the core baseline migration, seed
+ * live tenants, then apply synthetic forward migrations (transactional DDL and
+ * online CONCURRENTLY index builds) statement by statement.
  * @returns Pools onto the upgraded database and the seeded tenants.
  */
 function upgradedDatabase(): Promise<Upgraded> {
   upgradedPromise ??= (async () => {
     const adminRoot = new Pool({ connectionString: adminUrl });
-    const dbName = `jarvis_upgrade_${randomBytes(6).toString("hex")}`;
+    const dbName = `flecs_upgrade_${randomBytes(6).toString("hex")}`;
     await adminRoot.query(`CREATE DATABASE "${dbName}"`);
     const upgradeAdmin = new Pool({
       connectionString: withDatabase(adminUrl ?? "", dbName),
@@ -159,39 +178,29 @@ function upgradedDatabase(): Promise<Upgraded> {
     };
 
     const migrationFiles = listMigrations();
-    assert.ok(migrationFiles.length >= 18);
-    const upgradeStart = migrationFiles.indexOf(firstUpgradeMigration);
-    assert.ok(upgradeStart > 0, `${firstUpgradeMigration} must exist`);
-    const legacyFiles = migrationFiles.slice(0, upgradeStart);
-    const upgradeFiles = migrationFiles.slice(upgradeStart);
-    assert.equal(legacyFiles.length, 11);
     assert.ok(
-      upgradeFiles.includes(
-        "20261122020000_security_provisioning_hardening.sql",
-      ),
+      migrationFiles.includes(baselineMigration),
+      `${baselineMigration} must exist`,
     );
     const client = await upgradeAdmin.connect();
 
     try {
-      for (const file of legacyFiles) {
+      for (const file of migrationFiles) {
         await applyMigration(client, file, readMigration(file));
       }
 
       const tenants = {
-        reader: await seedLegacyTenant(client),
-        streams: await seedLegacyTenant(client),
-        backfilled: await seedLegacyTenant(client),
-        publisher: await seedLegacyTenant(client),
-        mutator: await seedLegacyTenant(client),
-        destroyer: await seedLegacyTenant(client),
+        reader: await seedBaselineTenant(client),
+        streams: await seedBaselineTenant(client),
+        publisher: await seedBaselineTenant(client),
+        mutator: await seedBaselineTenant(client),
+        destroyer: await seedBaselineTenant(client),
       };
-      const nonTransactionalFiles: string[] = [];
+      const nonTransactionalFiles: { name: string; sql: string }[] = [];
 
-      for (const file of upgradeFiles) {
-        const sql = readMigration(file);
-
-        if (await applyMigration(client, file, sql)) {
-          nonTransactionalFiles.push(file);
+      for (const migration of syntheticForwardMigrations) {
+        if (await applyMigration(client, migration.name, migration.sql)) {
+          nonTransactionalFiles.push(migration);
         }
       }
 
@@ -233,7 +242,7 @@ const slice = defineSlice({
  * @param seed - Tenant to open.
  * @returns The workspace and the slice's definitions.
  */
-async function openWorkspace(upgraded: Upgraded, seed: LegacyTenant) {
+async function openWorkspace(upgraded: Upgraded, seed: SeededTenant) {
   const engine = createEcsEngine({
     storage: postgresAdapter(upgraded.runtime, async (cred) =>
       cred === "actor-ok" ? seed.actor : null,
@@ -256,13 +265,13 @@ const writeOptions = (name: string, key: Uuid = randomUUID()) => ({
 });
 
 /**
- * @intent After every forward migration the retired identity table, ordinal
- * table, native-ordinal column and their trigger functions are gone.
- * @guards Forward migrations must retire superseded objects without leaving
- * orphaned triggers or columns on a populated database.
+ * @intent After the baseline and synthetic forward migrations, no retired identity
+ * or ordinal objects exist, the baseline active-entities index and synthetic
+ * online indexes are valid, the synthetic DDL backfill ran, and no index is INVALID.
+ * @guards Clean baseline schema plus safe forward online DDL on populated tables.
  */
-void test("the upgrade retires the identity and ordinal objects", async () => {
-  const { admin } = await upgradedDatabase();
+void test("the baseline omits retired objects and the forward upgrade leaves valid indexes", async () => {
+  const { admin, tenants } = await upgradedDatabase();
   const retired = await admin.query<{
     identities: string | null;
     ordinals: string | null;
@@ -270,51 +279,48 @@ void test("the upgrade retires the identity and ordinal objects", async () => {
     fn_count: string;
   }>(`
     SELECT
-      to_regclass('jarvis.entity_identities')::text AS identities,
-      to_regclass('jarvis.definition_ordinals')::text AS ordinals,
+      to_regclass('flecs.entity_identities')::text AS identities,
+      to_regclass('flecs.definition_ordinals')::text AS ordinals,
       (
         SELECT column_name
         FROM information_schema.columns
-        WHERE table_schema='jarvis' AND table_name='entities' AND column_name='native_ordinal'
+        WHERE table_schema='flecs' AND table_name='entities' AND column_name='native_ordinal'
       ) AS native_col,
       (
         SELECT count(*)::text
         FROM pg_proc p
         JOIN pg_namespace n ON n.oid = p.pronamespace
-        WHERE n.nspname='jarvis' AND p.proname IN ('record_entity_identity', 'check_entity_identity_unchanged')
+        WHERE n.nspname='flecs' AND p.proname IN ('record_entity_identity', 'check_entity_identity_unchanged')
       ) AS fn_count
   `);
   assert.equal(retired.rows[0]?.identities, null);
   assert.equal(retired.rows[0]?.ordinals, null);
   assert.equal(retired.rows[0]?.native_col, null);
   assert.equal(retired.rows[0]?.fn_count, "0");
-});
 
-/**
- * @intent After the upgrade the ordered active-entities index exists, the
- * redundant history and NULLS LAST active indexes are gone, and no index in the
- * schema is INVALID.
- * @guards Index forward fixes landed; an interrupted CONCURRENTLY build must
- * not leave an INVALID index behind (replaces the index-retirement check that
- * index-plan used to repeat on a fresh database).
- */
-void test("the upgrade leaves the replacement index valid and the redundant ones dropped", async () => {
-  const { admin } = await upgradedDatabase();
   const indexes = await admin.query<{ name: string; valid: boolean }>(`
     SELECT c.relname AS name, i.indisvalid AS valid
     FROM pg_index i
     JOIN pg_class c ON c.oid = i.indexrelid
     JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = 'jarvis'
+    WHERE n.nspname = 'flecs'
   `);
   const names = new Set(indexes.rows.map((row) => row.name));
   assert.ok(names.has("entities_tenant_active_order"));
+  assert.ok(names.has("components_tenant_entity_name_online"));
+  assert.ok(names.has("receipts_tenant_created_online"));
   assert.ok(!names.has("entities_tenant_active"));
   assert.ok(!names.has("entity_history_entity"));
   assert.ok(
     indexes.rows.every((row) => row.valid),
     "no INVALID index may remain after the upgrade",
   );
+
+  const note = await admin.query<{ upgrade_note: string | null }>(
+    "SELECT upgrade_note FROM flecs.entities WHERE tenant_id=$1 AND id=$2",
+    [tenants.reader.tenant, tenants.reader.entity],
+  );
+  assert.equal(note.rows[0]?.upgrade_note, "seeded");
 });
 
 /**
@@ -332,40 +338,17 @@ void test("non-transactional migrations are safe to apply again", async () => {
   const client = await admin.connect();
 
   try {
-    for (const file of nonTransactionalFiles) {
-      await applyMigration(client, file, readMigration(file));
+    for (const migration of nonTransactionalFiles) {
+      await applyMigration(client, migration.name, migration.sql);
     }
   } finally {
     client.release();
   }
 
   const invalid = await admin.query(
-    "SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='jarvis' AND NOT i.indisvalid",
+    "SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='flecs' AND NOT i.indisvalid",
   );
   assert.equal(invalid.rowCount, 0);
-});
-
-/**
- * @intent Pre-upgrade views get position and replay floor equal to the old
- * stream head (7), and the legacy journal events and cursors are cleared.
- * @guards The stream backfill must not leave views at position 0 (they would
- * replay or renumber history) and must not keep unreadable legacy cursors.
- */
-void test("legacy stream views are backfilled to the head and the journal is cleared", async () => {
-  const { admin, tenants } = await upgradedDatabase();
-  const { tenant } = tenants.backfilled;
-  const view = await admin.query<{ position: string; replay_floor: string }>(
-    "SELECT position::text, replay_floor::text FROM jarvis.stream_views WHERE tenant_id=$1 AND view_key='upg.view:1'",
-    [tenant],
-  );
-  assert.equal(view.rows[0]?.position, "7");
-  assert.equal(view.rows[0]?.replay_floor, "7");
-  const cleared = await admin.query<{ events: string; cursors: string }>(
-    "SELECT (SELECT count(*)::text FROM jarvis.stream_events WHERE tenant_id=$1) AS events, (SELECT count(*)::text FROM jarvis.stream_cursors WHERE tenant_id=$1) AS cursors",
-    [tenant],
-  );
-  assert.equal(cleared.rows[0]?.events, "0");
-  assert.equal(cleared.rows[0]?.cursors, "0");
 });
 
 /**
@@ -404,18 +387,18 @@ void test("a pre-upgrade receipt replays without executing", async () => {
       input: null,
     },
     async () => {
-      assert.fail("legacy seeded receipt must replay without executing");
+      assert.fail("seeded receipt must replay without executing");
     },
   );
   assert.equal(replayed, seed.entity);
 });
 
 /**
- * @intent Resuming a stream with a pre-upgrade cursor falls back to a fresh
- * snapshot instead of failing or replaying a cleared journal.
- * @guards Legacy cursors degrade to a snapshot (no crash, no data loss).
+ * @intent Resuming a stream with a cursor behind the replay floor falls back
+ * to a fresh snapshot instead of failing.
+ * @guards Stale cursors degrade cleanly to a snapshot after a forward migration.
  */
-void test("a pre-upgrade cursor falls back to a fresh snapshot", async () => {
+void test("a cursor behind the replay floor falls back to a fresh snapshot", async () => {
   const upgraded = await upgradedDatabase();
   const seed = upgraded.tenants.streams;
   const { ws } = await openWorkspace(upgraded, seed);
@@ -423,7 +406,7 @@ void test("a pre-upgrade cursor falls back to a fresh snapshot", async () => {
     permission: "upg.read",
     feature: "upg.enabled",
     view: "upg.view:1",
-    cursor: seed.cursor,
+    cursor: seed.staleCursor,
     caughtUp: true,
     snapshot: async () => ({ step: 2 }),
     project: async (_s, value) => value as { step: number },
@@ -434,12 +417,12 @@ void test("a pre-upgrade cursor falls back to a fresh snapshot", async () => {
 
 /**
  * @intent The first publish to a view that existed before the upgrade is
- * numbered after the old head (position 8), leaves the replay floor at 7, and
- * stores the published value.
- * @guards Position numbering continues across the upgrade; the floor does not
- * move, so older cursors still snapshot instead of replaying a gap.
+ * numbered after the old head (position 8), leaves the replay floor intact,
+ * and stores the published value.
+ * @guards Position numbering continues across the upgrade without moving the
+ * replay floor unnecessarily.
  */
-void test("publishing to a legacy view continues its numbering", async () => {
+void test("publishing to a pre-upgrade view continues its numbering", async () => {
   const upgraded = await upgradedDatabase();
   const seed = upgraded.tenants.publisher;
   const { ws } = await openWorkspace(upgraded, seed);
@@ -452,16 +435,16 @@ void test("publishing to a legacy view continues its numbering", async () => {
     position: string;
     replay_floor: string;
   }>(
-    "SELECT position::text, replay_floor::text FROM jarvis.stream_views WHERE tenant_id=$1 AND view_key='upg.view:1'",
+    "SELECT position::text, replay_floor::text FROM flecs.stream_views WHERE tenant_id=$1 AND view_key='upg.view:1'",
     [seed.tenant],
   );
   assert.equal(view.rows[0]?.position, "8");
-  assert.equal(view.rows[0]?.replay_floor, "7");
+  assert.equal(view.rows[0]?.replay_floor, "5");
   const event = await upgraded.admin.query<{
     position: string;
     value: unknown;
   }>(
-    "SELECT position::text, value FROM jarvis.stream_events WHERE tenant_id=$1 AND view_key='upg.view:1' AND position=8",
+    "SELECT position::text, value FROM flecs.stream_events WHERE tenant_id=$1 AND view_key='upg.view:1' AND position=8",
     [seed.tenant],
   );
   assert.equal(event.rows[0]?.position, "8");
@@ -473,7 +456,7 @@ void test("publishing to a legacy view continues its numbering", async () => {
  * component, the same key replays to the same entity without running again, and
  * the new entity's history starts at sequence 1.
  * @guards The upgraded schema accepts runtime writes with large JSONB, receipts
- * and history allocation (btree tuple limit, backfills, triggers).
+ * and history allocation (btree tuple limit, DDL changes, triggers).
  */
 void test("a post-upgrade command writes a large component, replays by key and starts history at 1", async () => {
   const upgraded = await upgradedDatabase();
@@ -527,7 +510,7 @@ void test("a snapshot cursor resumes as a delta after the next publish", async (
   };
   const first = await ws.stream<{ step: number }>({
     ...options,
-    cursor: seed.cursor,
+    cursor: seed.staleCursor,
   });
   assert.ok(first.resume);
   await ws.command(writeOptions("upg.publish"), async (session) => {
@@ -546,7 +529,7 @@ void test("a snapshot cursor resumes as a delta after the next publish", async (
  * @intent Locking a pre-upgrade entity succeeds and mutating it allocates
  * history sequence 1 for an entity that had no history before.
  * @guards History allocation and FOR NO KEY UPDATE locking work on rows that
- * predate the history table's sequence column.
+ * predate the forward DDL changes.
  */
 void test("mutating a pre-upgrade entity under lock starts its history at sequence 1", async () => {
   const upgraded = await upgradedDatabase();
@@ -590,7 +573,7 @@ void test("replaying a receipt whose result was destroyed is an idempotency conf
     },
   );
   const receipt = await upgraded.admin.query<{ result_id: string | null }>(
-    "SELECT result_id FROM jarvis.receipts WHERE tenant_id=$1 AND actor_id=$2 AND command='upg.seed' AND key=$3",
+    "SELECT result_id FROM flecs.receipts WHERE tenant_id=$1 AND actor_id=$2 AND command='upg.seed' AND key=$3",
     [seed.tenant, seed.actor, seed.receiptKey],
   );
   assert.equal(receipt.rows[0]?.result_id, null);

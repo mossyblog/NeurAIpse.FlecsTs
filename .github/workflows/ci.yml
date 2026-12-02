@@ -20,12 +20,12 @@ jobs:
         image: postgres:16-alpine
         env:
           POSTGRES_PASSWORD: disposable
-          POSTGRES_DB: jarvis_test
+          POSTGRES_DB: flecs_test
           POSTGRES_USER: postgres
         ports:
           - "5432:5432"
         options: >-
-          --health-cmd "pg_isready -U postgres -d jarvis_test"
+          --health-cmd "pg_isready -U postgres -d flecs_test"
           --health-interval 2s
           --health-timeout 5s
           --health-retries 15
@@ -43,14 +43,13 @@ jobs:
           PGPASSWORD: disposable
         run: |
           command -v psql >/dev/null || (sudo apt-get update && sudo apt-get install -y postgresql-client)
-          PSQL="psql -h 127.0.0.1 -p 5432 -U postgres -d jarvis_test -v ON_ERROR_STOP=1"
-          $PSQL -c "CREATE ROLE jarvis_runtime LOGIN PASSWORD 'disposable-runtime' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE"
-          $PSQL -c "CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN;"
+          PSQL="psql -h 127.0.0.1 -p 5432 -U postgres -d flecs_test -v ON_ERROR_STOP=1"
+          $PSQL -c "CREATE ROLE flecs_runtime LOGIN PASSWORD 'disposable-runtime' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE"
           for migration in $(LC_ALL=C ls migrations/*.sql | LC_ALL=C sort); do
             $PSQL -f "$migration"
           done
       - name: Postgres integration
         env:
-          JARVIS_RUNTIME_URL: postgres://jarvis_runtime:disposable-runtime@127.0.0.1:5432/jarvis_test
-          JARVIS_ADMIN_URL: postgres://postgres:disposable@127.0.0.1:5432/jarvis_test
+          FLECS_RUNTIME_URL: postgres://flecs_runtime:disposable-runtime@127.0.0.1:5432/flecs_test
+          FLECS_ADMIN_URL: postgres://postgres:disposable@127.0.0.1:5432/flecs_test
         run: npm run test:postgres

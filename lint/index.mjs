@@ -25,5 +25,6 @@ export {
   isApplicationRelation,
   tokenizeSql,
 } from "./migration-schema.mjs";
+export { createCoreMigrationInventory } from "./migration-inventory.mjs";
 export * as coreMigrationInventory from "./migration-inventory.mjs";
 export { inspectTestHeaders, ticketIdPattern } from "./test-headers.mjs";

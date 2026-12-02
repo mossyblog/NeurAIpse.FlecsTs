@@ -25,7 +25,7 @@ export async function setNames(
     `WITH batch AS (
        SELECT unnest($2::uuid[]) AS id, unnest($3::text[]) AS name
      )
-     UPDATE jarvis.entities e SET name = batch.name
+     UPDATE flecs.entities e SET name = batch.name
      FROM batch
      WHERE e.tenant_id=$1 AND e.id = batch.id`,
     [sorted.map((item) => item.id), sorted.map((item) => item.name)],
@@ -46,7 +46,7 @@ export async function createEntities(
     `WITH batch AS (
        SELECT unnest($2::uuid[]) AS id, generate_subscripts($2::uuid[], 1) AS position
      )
-     INSERT INTO jarvis.entities (tenant_id, id)
+     INSERT INTO flecs.entities (tenant_id, id)
      SELECT $1, batch.id FROM batch ORDER BY batch.position`,
     [items.map((item) => item.id)],
   );
@@ -61,7 +61,7 @@ export async function createEntities(
       `WITH batch AS (
          SELECT unnest($2::uuid[]) AS id, unnest($3::uuid[]) AS parent_id
        )
-       UPDATE jarvis.entities e SET parent_id = batch.parent_id
+       UPDATE flecs.entities e SET parent_id = batch.parent_id
        FROM batch
        WHERE e.tenant_id=$1 AND e.id = batch.id`,
       [
@@ -92,10 +92,10 @@ export async function transitionArchival(
   const sorted = [...new Set(ids)].sort(compareUtf16);
   const { rows } = await q(
     archive
-      ? `UPDATE jarvis.entities SET archived_at = now()
+      ? `UPDATE flecs.entities SET archived_at = now()
          WHERE tenant_id=$1 AND id = ANY($2::uuid[]) AND archived_at IS NULL
          RETURNING id`
-      : `UPDATE jarvis.entities SET archived_at = NULL
+      : `UPDATE flecs.entities SET archived_at = NULL
          WHERE tenant_id=$1 AND id = ANY($2::uuid[]) AND archived_at IS NOT NULL
          RETURNING id`,
     [sorted],
@@ -121,7 +121,7 @@ export async function writeTags(
       `WITH batch AS (
          SELECT unnest($2::uuid[]) AS entity_id, unnest($3::text[]) AS name
        )
-       DELETE FROM jarvis.tags t USING batch
+       DELETE FROM flecs.tags t USING batch
        WHERE t.tenant_id=$1 AND t.entity_id = batch.entity_id AND t.name = batch.name`,
       [removals.map((item) => item.entityId), removals.map((i) => i.name)],
     );
@@ -136,7 +136,7 @@ export async function writeTags(
     `WITH batch AS (
        SELECT unnest($2::uuid[]) AS entity_id, unnest($3::text[]) AS name
      )
-     INSERT INTO jarvis.tags (tenant_id, entity_id, name)
+     INSERT INTO flecs.tags (tenant_id, entity_id, name)
      SELECT $1, batch.entity_id, batch.name FROM batch
      ORDER BY batch.entity_id, batch.name COLLATE "C"
      ON CONFLICT DO NOTHING
@@ -159,7 +159,7 @@ async function initializeComponentRows(
     `WITH batch AS (
        SELECT unnest($2::uuid[]) AS entity_id, unnest($3::text[]) AS name, unnest($4::jsonb[]) AS value
      )
-     INSERT INTO jarvis.components (tenant_id, entity_id, name, value)
+     INSERT INTO flecs.components (tenant_id, entity_id, name, value)
      SELECT $1, batch.entity_id, batch.name, batch.value FROM batch
      ORDER BY batch.entity_id, batch.name COLLATE "C"
      ON CONFLICT (tenant_id, entity_id, name) DO NOTHING
@@ -185,7 +185,7 @@ async function upsertComponentRows(
     `WITH batch AS (
        SELECT unnest($2::uuid[]) AS entity_id, unnest($3::text[]) AS name, unnest($4::jsonb[]) AS value
      )
-     INSERT INTO jarvis.components (tenant_id, entity_id, name, value)
+     INSERT INTO flecs.components (tenant_id, entity_id, name, value)
      SELECT $1, batch.entity_id, batch.name, batch.value FROM batch
      ORDER BY batch.entity_id, batch.name COLLATE "C"
      ON CONFLICT (tenant_id, entity_id, name) DO UPDATE SET value = excluded.value`,
@@ -228,7 +228,7 @@ export async function writeComponents(
       `WITH batch AS (
          SELECT unnest($2::uuid[]) AS entity_id, unnest($3::text[]) AS name
        )
-       DELETE FROM jarvis.components comp USING batch
+       DELETE FROM flecs.components comp USING batch
        WHERE comp.tenant_id=$1 AND comp.entity_id = batch.entity_id AND comp.name = batch.name`,
       [removals.map((item) => item.entityId), removals.map((i) => i.name)],
     );

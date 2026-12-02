@@ -26,7 +26,7 @@ const fromBoundary = new Set([
 ]);
 
 export function relationHole(index) {
-  return `__jarvis_relation_hole_${index}__`;
+  return `__flecs_relation_hole_${index}__`;
 }
 
 function balanced(tokens, start) {
@@ -142,7 +142,7 @@ export function createUsesUnapprovedRelation(
         return (
           symbol(tokens[index + 2], ".") ||
           symbol(target, "(") ||
-          /__jarvis_relation_hole_\d+__/.test(target?.value ?? "")
+          /__flecs_relation_hole_\d+__/.test(target?.value ?? "")
         );
       }
 
@@ -196,7 +196,7 @@ export function createUsesUnapprovedRelation(
       }
 
       const name = qualified ? `${first}.${second}` : first;
-      const hole = /__jarvis_relation_hole_(\d+)__/.exec(name);
+      const hole = /__flecs_relation_hole_(\d+)__/.exec(name);
 
       if (hole) {
         if (expanding) {

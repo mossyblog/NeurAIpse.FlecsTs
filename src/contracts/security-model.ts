@@ -25,7 +25,7 @@ export const instantSchema = z
     return Number.isFinite(time) && new Date(time).toISOString() === value;
   });
 
-/** Display text of a Subject or Role (a security-owned reviewed component; `Name` belongs to hrms). */
+/** Display text of a Subject or Role (a security-owned reviewed component). */
 export const labelSchema = z.string().trim().min(1).max(200);
 
 /** Stored lifecycle state of a Subject entity. */
@@ -119,9 +119,8 @@ export function resolveSubjectSchedule(
 }
 
 /**
- * The payload of a `Receives` edge: how a Subject holds a Role, mirroring synapse.api's
- * `AssignedRoleData` (`Infra/AssignedRoleData.cs:5-36`). `choice` and `approval` default to `none`
- * and `notRequired`; the opt-in flow itself is a later unit (U11), the shape is fixed now.
+ * The payload of a `Receives` edge: how a Subject holds a Role. `choice` and `approval` default to
+ * `none` and `notRequired`; the opt-in flow uses this fixed shape.
  */
 export const assignmentSchema = z
   .object({

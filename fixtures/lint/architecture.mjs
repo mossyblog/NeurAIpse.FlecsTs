@@ -1,5 +1,5 @@
 /**
- * @intent Under the real flat config, neutral ECS/storage paths reject invoice imports, dynamic imports, require calls and localeCompare, tests reject non-null assertions, and ordinary imports or comparisons stay clean.
+ * @intent Under the real flat config, neutral ECS/storage paths reject domain imports, dynamic imports, require calls and localeCompare, contracts reject CRUD route names, tests reject non-null assertions, and ordinary imports or comparisons stay clean.
  * @guards Package boundaries: the neutral ECS core and Postgres adapter must not depend on domain code, and deterministic UTF-16 ordering plus the no-non-null rule must stay enforced.
  */
 
@@ -8,57 +8,73 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
+import tseslint from "typescript-eslint";
+import { createEcsBoundaryRule } from "../../lint/ecs-boundary.mjs";
 
 // eslint.lintText requires watch-program mode under CI=true so @typescript-eslint parses in-memory snippets instead of on-disk files.
 process.env.TSESTREE_SINGLE_RUN = "false";
 
 const eslint = new ESLint();
 const cases = [
-  ["src/ecs/registry.ts", 'import "../invoice/draft";', "no-restricted-imports"],
+  ["src/ecs/registry.ts", 'import "../documents/draft";', "architecture/ecs-boundary"],
   [
     "src/ecs/registry.ts",
-    'import type { EntityId } from "../contracts/invoicing";',
-    "no-restricted-imports",
+    'import type { EntityId } from "../contracts/documents";',
+    "architecture/ecs-boundary",
   ],
   [
     "src/ecs/registry.ts",
-    'export { entityIdSchema } from "../contracts/invoicing";',
-    "no-restricted-imports",
+    'export { entityIdSchema } from "../contracts/documents";',
+    "architecture/ecs-boundary",
   ],
   [
     "src/ecs/registry.ts",
-    'import invoice = require("../contracts/invoicing");',
-    "no-restricted-imports",
+    'import docs = require("../contracts/documents");',
+    "architecture/ecs-boundary",
   ],
   [
     "src/ecs/registry.ts",
-    'type X = import("../contracts/invoicing").EntityId;',
-    "no-restricted-syntax",
+    'type X = import("../contracts/documents").EntityId;',
+    "architecture/ecs-boundary",
   ],
   [
     "src/postgres/canonical.ts",
-    'type X = import("../contracts/invoicing").EntityId;',
-    "no-restricted-syntax",
+    'type X = import("../contracts/documents").EntityId;',
+    "architecture/ecs-boundary",
   ],
-  ["src/ecs/registry.ts", 'void import("../invoice/draft");', "no-restricted-syntax"],
+  [
+    "src/ecs/registry.ts",
+    'void import("../documents/draft");',
+    "architecture/ecs-boundary",
+  ],
   [
     "src/postgres/storage.ts",
-    'const invoice = require("../invoice/commands");',
-    "no-restricted-syntax",
+    'const docs = require("../documents/commands");',
+    "architecture/ecs-boundary",
   ],
   [
     "src/postgres/canonical.ts",
-    'const invoice = require("../invoice/commands");',
-    "no-restricted-syntax",
+    'const docs = require("../documents/commands");',
+    "architecture/ecs-boundary",
   ],
   [
     "src/postgres/adapter.ts",
-    'import type { EntityId } from "../contracts/invoicing";',
-    "no-restricted-imports",
+    'import type { EntityId } from "../contracts/documents";',
+    "architecture/ecs-boundary",
   ],
   ["src/ecs/registry.ts", 'import "./definition";', null],
   ["src/postgres/canonical.ts", '"a".localeCompare("b");', "no-restricted-syntax"],
   ["src/postgres/canonical.ts", '"a" < "b";', null],
+  [
+    "src/contracts/routes.ts",
+    'declare function defineRoute(spec: { name: string }): void; defineRoute({ name: "docs.create" });',
+    "no-restricted-syntax",
+  ],
+  [
+    "src/contracts/routes.ts",
+    'declare function defineRoute(spec: { name: string }): void; defineRoute({ name: "docs.save" });',
+    null,
+  ],
   [
     "tests/ecs.test.ts",
     "declare const x: string | null; console.log(x!);",
@@ -84,12 +100,13 @@ for (const [filePath, code, rule] of cases) {
     assert.ok(
       !result.messages.some((message) =>
         [
+          "architecture/ecs-boundary",
           "no-restricted-imports",
           "no-restricted-syntax",
           "@typescript-eslint/no-non-null-assertion",
         ].includes(message.ruleId),
       ),
-      `unexpected boundary error for ${code}`,
+      `unexpected boundary error for ${code}: ${JSON.stringify(result.messages)}`,
     );
   }
 }
@@ -111,11 +128,11 @@ const boundaryCases = [
     true,
   ],
   [consumer, 'export * from "../postgres/adapter";', true],
-  [consumer, 'void import("@supabase/supabase-js");', true],
+  [consumer, 'void import("better-sqlite3");', true],
   [consumer, "declare const p: string; void import(p);", true],
   [
     consumer,
-    "const statement = `SELECT id FROM jarvis.entities WHERE id = ${id}`;",
+    "const statement = `SELECT id FROM flecs.entities WHERE id = ${id}`;",
     true,
   ],
   [
@@ -124,8 +141,8 @@ const boundaryCases = [
     true,
   ],
   [adapter, 'export * from "../security/admin";', true],
-  [adapter, 'const statement = "SELECT result_id FROM jarvis.receipts";', false],
-  [consumer, 'const query = { relationship: "BilledTo", target: customer };', false],
+  [adapter, 'const statement = "SELECT result_id FROM flecs.receipts";', false],
+  [consumer, 'const query = { relationship: "OwnedBy", target: owner };', false],
   [adapter, 'import "../security/data";', true],
   [adapter, 'export * from "./adapter";', false],
   ["src/ecs/registry.ts", 'import "../security/data";', true],
@@ -154,10 +171,10 @@ const boundaryCases = [
   [adapter, "export type Notify = (message: string) => void;", false],
   [
     adapter,
-    `const q = "SELECT * FROM jarvis.tags WHERE name = 'Subject'";`,
+    `const q = "SELECT * FROM flecs.tags WHERE name = 'Subject'";`,
     true,
   ],
-  [adapter, 'const q = "SELECT * FROM jarvis.tags WHERE name = $1";', false],
+  [adapter, 'const q = "SELECT * FROM flecs.tags WHERE name = $1";', false],
   [
     "src/ecs/http-route.ts",
     'import type { RouteContract } from "../contracts/routes";',
@@ -274,46 +291,46 @@ console.log(
 );
 
 const relationCases = [
-  ['const q = "SELECT * FROM jarvis.invoices";', true],
-  ['const q = "SELECT * FROM jarvis.employees";', true],
-  ['const q = "/* receipts lookup */ SELECT * FROM jarvis.invoices";', true],
-  ['const q = "-- read\\nSELECT * FROM jarvis.invoices";', true],
-  ['const q = "DELETE FROM public.payroll";', true],
-  ['const q = "INSERT INTO jarvis.links (id) VALUES ($1)";', true],
-  ['const q = "UPDATE jarvis.invoices SET column=$1";', true],
-  ['const q = "SELECT DISTINCT FROM jarvis.invoices";', true],
-  ['const q = "SELECT * FROM jarvis.entities e, jarvis.links l";', true],
+  ['const q = "SELECT * FROM flecs.documents";', true],
+  ['const q = "SELECT * FROM flecs.records";', true],
+  ['const q = "/* receipts lookup */ SELECT * FROM flecs.documents";', true],
+  ['const q = "-- read\\nSELECT * FROM flecs.documents";', true],
+  ['const q = "DELETE FROM public.ledger";', true],
+  ['const q = "INSERT INTO flecs.links (id) VALUES ($1)";', true],
+  ['const q = "UPDATE flecs.documents SET column=$1";', true],
+  ['const q = "SELECT DISTINCT FROM flecs.documents";', true],
+  ['const q = "SELECT * FROM flecs.entities e, flecs.links l";', true],
   [
-    'const q = "SELECT * FROM jarvis.entities e JOIN jarvis.payroll p ON true";',
+    'const q = "SELECT * FROM flecs.entities e JOIN flecs.ledger p ON true";',
     true,
   ],
-  ['const q = "DELETE FROM jarvis.tags USING jarvis.links";', true],
-  ['const q = "TABLE jarvis.payroll";', true],
-  ['const q = `SELECT * FROM "jarvis"."InvoiceRows"`;', true],
+  ['const q = "DELETE FROM flecs.tags USING flecs.links";', true],
+  ['const q = "TABLE flecs.ledger";', true],
+  ['const q = `SELECT * FROM "flecs"."DocumentRows"`;', true],
   [
-    'const table = "Invoices"; const q = `SELECT * FROM "jarvis"."${table}"`;',
+    'const table = "Documents"; const q = `SELECT * FROM "flecs"."${table}"`;',
     true,
   ],
   ["declare const table: string; const q = `SELECT * FROM ${table}`;", true],
   [
-    'declare const raw: string; const table = raw as "jarvis.entities"; const q = `SELECT * FROM ${table}`;',
+    'declare const raw: string; const table = raw as "flecs.entities"; const q = `SELECT * FROM ${table}`;',
     true,
   ],
-  ['const q = "SELECT * FROM " + "jarvis.links";', true],
+  ['const q = "SELECT * FROM " + "flecs.links";', true],
   [
     'const q = "WITH activity AS (SELECT * FROM activity) SELECT * FROM activity";',
     true,
   ],
   [
-    'const q = "WITH employees AS (SELECT * FROM jarvis.entities) SELECT * FROM employees; SELECT * FROM employees";',
+    'const q = "WITH records AS (SELECT * FROM flecs.entities) SELECT * FROM records; SELECT * FROM records";',
     true,
   ],
   [
-    'const q = "WITH activity AS (SELECT * FROM jarvis.entities) SELECT * FROM activity a";',
+    'const q = "WITH activity AS (SELECT * FROM flecs.entities) SELECT * FROM activity a";',
     false,
   ],
   [
-    'const q = "WITH RECURSIVE activity AS (SELECT * FROM jarvis.entities UNION ALL SELECT * FROM activity) SELECT * FROM activity";',
+    'const q = "WITH RECURSIVE activity AS (SELECT * FROM flecs.entities UNION ALL SELECT * FROM activity) SELECT * FROM activity";',
     false,
   ],
   [
@@ -321,12 +338,12 @@ const relationCases = [
     false,
   ],
   [
-    'const q = "SELECT DISTINCT ON (id) id FROM jarvis.entities WHERE id IS DISTINCT FROM $1 FOR UPDATE";',
+    'const q = "SELECT DISTINCT ON (id) id FROM flecs.entities WHERE id IS DISTINCT FROM $1 FOR UPDATE";',
     false,
   ],
-  ['const q = `SELECT * FROM "jarvis"."components" WHERE name=$1`;', false],
+  ['const q = `SELECT * FROM "flecs"."components" WHERE name=$1`;', false],
   [
-    'declare const kind: boolean; const [table] = kind ? ["jarvis.tags"] : ["jarvis.components"]; const q = `SELECT * FROM ${table} WHERE name=$1`;',
+    'declare const kind: boolean; const [table] = kind ? ["flecs.tags"] : ["flecs.components"]; const q = `SELECT * FROM ${table} WHERE name=$1`;',
     false,
   ],
   ['const q = "The adapter reads from application storage";', false],
@@ -449,62 +466,62 @@ console.log(
 const sqlCommentCases = [
   [
     adapter,
-    'handle.query("/* report */ SELECT value " + "FROM jarvis.components WHERE name=\'State\'");',
+    'handle.query("/* report */ SELECT value " + "FROM flecs.components WHERE name=\'State\'");',
     "vocabulary",
   ],
   [
     consumer,
-    "const sql = '/* report */ SELECT value ' + 'FROM jarvis.components'; void sql;",
+    "const sql = '/* report */ SELECT value ' + 'FROM flecs.components'; void sql;",
     "sql",
   ],
   [
     adapter,
-    "handle.query(\"SELECT value FROM jarvis.components WHERE name='State'\");",
+    "handle.query(\"SELECT value FROM flecs.components WHERE name='State'\");",
     "vocabulary",
   ],
   [
     adapter,
-    "handle.query(\"/* report */ SELECT value FROM jarvis.components WHERE name='State'\");",
+    "handle.query(\"/* report */ SELECT value FROM flecs.components WHERE name='State'\");",
     "vocabulary",
   ],
   [
     adapter,
-    "handle.query(\"-- report\\nSELECT value FROM jarvis.components WHERE name='State'\");",
+    "handle.query(\"-- report\\nSELECT value FROM flecs.components WHERE name='State'\");",
     "vocabulary",
   ],
   [
     adapter,
-    "handle.query(`/* outer /* inner */ report */ SELECT value FROM jarvis.components WHERE name=$tag$State$tag$`);",
+    "handle.query(`/* outer /* inner */ report */ SELECT value FROM flecs.components WHERE name=$tag$State$tag$`);",
     "vocabulary",
   ],
   [
     adapter,
-    "handle.query(\"SELECT value FROM jarvis.components WHERE name=$1 /* 'State' */\", [name]);",
+    "handle.query(\"SELECT value FROM flecs.components WHERE name=$1 /* 'State' */\", [name]);",
     null,
   ],
   [
     adapter,
-    "handle.query(\"/* SELECT value FROM jarvis.components WHERE name='State' */\");",
+    "handle.query(\"/* SELECT value FROM flecs.components WHERE name='State' */\");",
     null,
   ],
   [
     consumer,
-    "const sql = '/* report */ SELECT value FROM jarvis.components'; void sql;",
+    "const sql = '/* report */ SELECT value FROM flecs.components'; void sql;",
     "sql",
   ],
   [
     consumer,
-    "const sql = `-- report\\nSELECT value FROM jarvis.components`; void sql;",
+    "const sql = `-- report\\nSELECT value FROM flecs.components`; void sql;",
     "sql",
   ],
   [
     consumer,
-    'const example = "/* SELECT value FROM jarvis.components */"; void example;',
+    'const example = "/* SELECT value FROM flecs.components */"; void example;',
     null,
   ],
   [
     consumer,
-    "const example = \"'/* comment */ SELECT value FROM jarvis.components'\"; void example;",
+    "const example = \"'/* comment */ SELECT value FROM flecs.components'\"; void example;",
     null,
   ],
 ];
@@ -533,25 +550,25 @@ const statementCases = [
   ["const s = 'select set_config'; void s;", false],
   ["const s = '/* c */ select id from t'; void s;", true],
   ["const s = '-- x\\nselect id from t'; void s;", true],
-  ["const s = 'select id from jarvis.components'; void s;", true],
+  ["const s = 'select id from flecs.components'; void s;", true],
   ["const s = 'SELECT   *\\n FROM \"Table\"'; void s;", true],
   ["const s = 'select set_config($1,$2,true)'; void s;", true],
   [
-    "const s = 'select set_config(\\'jarvis.tenant_id\\', $1, true)'; void s;",
+    "const s = 'select set_config(\\'flecs.tenant_id\\', $1, true)'; void s;",
     true,
   ],
-  ["const s = 'truncate jarvis.components'; void s;", true],
+  ["const s = 'truncate flecs.components'; void s;", true],
   ["const s = 'truncate table components restart identity'; void s;", true],
   [
-    "const s = 'lock table jarvis.components in access exclusive mode'; void s;",
+    "const s = 'lock table flecs.components in access exclusive mode'; void s;",
     true,
   ],
-  ["const s = 'delete from jarvis.components where id = $1'; void s;", true],
+  ["const s = 'delete from flecs.components where id = $1'; void s;", true],
   ["const s = 'delete from components where id = $1'; void s;", true],
-  ["const s = 'insert into jarvis.components (a) values ($1)'; void s;", true],
+  ["const s = 'insert into flecs.components (a) values ($1)'; void s;", true],
   ["const s = 'select ' + 'id ' + 'from t where x'; void s;", true],
-  ["const a = 'truncate '; const s = a + 'jarvis.components'; void s;", true],
-  ["const s = `select id from ${'jarvis.t'}`; void s;", true],
+  ["const a = 'truncate '; const s = a + 'flecs.components'; void s;", true],
+  ["const s = `select id from ${'flecs.t'}`; void s;", true],
 ];
 
 for (const [code, rejected] of statementCases) {
@@ -575,16 +592,19 @@ const drivers = [
   "pg-native",
   "pg-promise",
   "postgres",
-  "@supabase/ssr",
-  "@supabase/supabase-js",
   "@neondatabase/serverless",
-  "@vercel/postgres",
   "drizzle-orm",
   "drizzle-orm/pg-core",
   "kysely",
   "knex",
+  "typeorm",
+  "sequelize",
+  "prisma",
   "@prisma/client",
   "@electric-sql/pglite",
+  "better-sqlite3",
+  "mysql2",
+  "mongodb",
 ];
 
 for (const name of drivers) {
@@ -637,9 +657,9 @@ for (const [code, expected] of [
 console.log("2 Registry-typed feature name harvest controls passed");
 
 const stateBoundaryCases = [
-  [neutralRuntime, "void import(`../invoicing/slice`);", "feature"],
-  [adapter, 'export * from "@domain/invoicing";', "feature"],
-  [neutralRuntime, 'void module["require"]("../invoice/draft");', "feature"],
+  [neutralRuntime, "void import(`../documents/slice`);", "feature"],
+  [adapter, 'export * from "@domain/billing";', null],
+  [neutralRuntime, 'void module["require"]("../documents/draft");', "feature"],
   [
     "src/security/slice.ts",
     "void import(`../postgres/adapter`);",
@@ -697,5 +717,57 @@ for (const [filePath, code, expected] of stateBoundaryCases) {
 }
 
 console.log(`${stateBoundaryCases.length} ECS state controls passed`);
+
+const configuredBoundaryEslint = new ESLint({
+  overrideConfigFile: true,
+  overrideConfig: [
+    {
+      files: ["**/*.{ts,mts,cts}"],
+      languageOptions: {
+        parser: tseslint.parser,
+      },
+      plugins: {
+        architecture: {
+          rules: {
+            "ecs-boundary": createEcsBoundaryRule({
+              domainBanPatterns: [/(?:^|\/)(?:billing|ledger)(?:[./]|$)/],
+              browserDirs: ["apps/web/"],
+            }),
+          },
+        },
+      },
+      rules: {
+        "architecture/ecs-boundary": "error",
+      },
+    },
+  ],
+});
+
+const configuredCases = [
+  [adapter, 'export * from "@domain/billing";', "feature"],
+  ["apps/web/src/view.ts", "declare const db: { insert(x: unknown): void }; db.insert({});", "browser"],
+  ["apps/web/src/view.ts", "declare const postgrest: { rpc(x: string): void }; postgrest.rpc('x');", "browser"],
+  ["apps/web/src/view.ts", "declare const client: { insert(x: unknown): void }; client.insert({});", null],
+];
+
+for (const [filePath, code, expected] of configuredCases) {
+  const [{ messages }] = await configuredBoundaryEslint.lintText(code, {
+    filePath,
+  });
+  assert.equal(
+    messages.some((message) => message.fatal),
+    false,
+    code,
+  );
+  assert.deepEqual(
+    messages
+      .filter(({ ruleId }) => ruleId === boundary)
+      .map(({ messageId }) => messageId),
+    expected ? [expected] : [],
+    code,
+  );
+}
+
+console.log(`${configuredCases.length} configured ECS boundary controls passed`);
 
 await import("./module-architecture.mjs");

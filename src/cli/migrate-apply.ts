@@ -6,6 +6,7 @@ import {
 } from "../contracts/context";
 import type { SecurityRules } from "../contracts/security";
 import { AccessError, type EcsEngine } from "../index";
+import type { PostgresSchemaConfig } from "../postgres/schema";
 import {
   containersNeedingRepair,
   loadCohorts,
@@ -37,28 +38,35 @@ export type TenantSecurityFacts = Readonly<{
 export async function readTenantSecurityFacts(
   admin: Client,
   tenant: string,
+  db?: PostgresSchemaConfig,
 ): Promise<TenantSecurityFacts> {
-  return inTenant(admin, tenant, "read", async (tx) => {
-    const holders = await tx.query<{ actor: string }>(
-      "SELECT holder.actor_id::text AS actor FROM jarvis.security_superuser_actors() AS holder(actor_id) ORDER BY 1",
-    );
-    const members = await tx.query<{ actor: string; permissions: string[] }>(
-      "SELECT actor_id::text AS actor, permissions FROM jarvis.memberships WHERE tenant_id = $1 ORDER BY actor_id",
-      [tenant],
-    );
-    const flag = await tx.query<{ enabled: boolean }>(
-      "SELECT enabled FROM jarvis.features WHERE tenant_id = $1 AND name = $2",
-      [tenant, securityFeatureFlag],
-    );
-    return {
-      superusers: holders.rows.map((row) => row.actor.toLowerCase()),
-      featureEnabled: flag.rows[0]?.enabled,
-      members: members.rows.map((row) => ({
-        actor: row.actor.toLowerCase(),
-        permissions: row.permissions,
-      })),
-    };
-  });
+  return inTenant(
+    admin,
+    tenant,
+    "read",
+    async (tx) => {
+      const holders = await tx.query<{ actor: string }>(
+        "SELECT holder.actor_id::text AS actor FROM flecs.security_superuser_actors() AS holder(actor_id) ORDER BY 1",
+      );
+      const members = await tx.query<{ actor: string; permissions: string[] }>(
+        "SELECT actor_id::text AS actor, permissions FROM flecs.memberships WHERE tenant_id = $1 ORDER BY actor_id",
+        [tenant],
+      );
+      const flag = await tx.query<{ enabled: boolean }>(
+        "SELECT enabled FROM flecs.features WHERE tenant_id = $1 AND name = $2",
+        [tenant, securityFeatureFlag],
+      );
+      return {
+        superusers: holders.rows.map((row) => row.actor.toLowerCase()),
+        featureEnabled: flag.rows[0]?.enabled,
+        members: members.rows.map((row) => ({
+          actor: row.actor.toLowerCase(),
+          permissions: row.permissions,
+        })),
+      };
+    },
+    db,
+  );
 }
 
 export type MigrateEngine = Readonly<{
@@ -72,10 +80,13 @@ export function buildMigrateEngine(
   pool: Pool,
   actor: string,
   buildEngine: SecurityEngineBuilder = defaultSecurityEngine,
+  db?: PostgresSchemaConfig,
 ): MigrateEngine {
   const secret = randomBytes(32).toString("hex");
-  const engine = buildEngine(pool, async (credential) =>
-    credential === secret ? actor : null,
+  const engine = buildEngine(
+    pool,
+    async (credential) => (credential === secret ? actor : null),
+    db,
   );
   const security = engine.slice<SecurityFeature>("security");
 
@@ -316,13 +327,19 @@ async function flipMembership(
   tenant: string,
   actor: string,
   previous: readonly string[],
+  db?: PostgresSchemaConfig,
 ): Promise<boolean> {
-  const swapped = await inTenant(admin, tenant, "write", (tx) =>
-    tx.query(
-      `UPDATE jarvis.memberships SET permissions = ARRAY[$3]::text[]
+  const swapped = await inTenant(
+    admin,
+    tenant,
+    "write",
+    (tx) =>
+      tx.query(
+        `UPDATE flecs.memberships SET permissions = ARRAY[$3]::text[]
        WHERE tenant_id = $1 AND actor_id = $2 AND permissions = $4::text[]`,
-      [tenant, actor, managedAccessMarker, [...previous]],
-    ),
+        [tenant, actor, managedAccessMarker, [...previous]],
+      ),
+    db,
   );
   return swapped.rowCount === 1;
 }
@@ -336,6 +353,7 @@ export type MigrateRun = Readonly<{
   report: MigrationReport;
   subjects: ReadonlyMap<string, SubjectFacts>;
   observe: MigrateObserver | undefined;
+  db?: PostgresSchemaConfig;
 }>;
 
 /** Move every planned actor, one at a time; each result is written to the report before the next step. */
@@ -397,7 +415,9 @@ export async function migrateActors(
     await updateReport(path, report);
     await observe?.({ step: "flip", actor: entry.actor });
 
-    if (await flipMembership(admin, tenant, entry.actor, entry.previous)) {
+    if (
+      await flipMembership(admin, tenant, entry.actor, entry.previous, run.db)
+    ) {
       row.status = "flipped";
       await updateReport(path, report);
     } else {

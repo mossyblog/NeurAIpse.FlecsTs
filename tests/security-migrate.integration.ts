@@ -81,45 +81,45 @@ const rule = (
 /* ------------------------------------------------------------------ negatives: before anything is connected to */
 
 /**
- * @intent Without JARVIS_ADMIN_URL the compiled script exits 2 naming the variable, and so does an apply without a report file, an unknown option and the runtime URL given as the admin URL; none of them opens a connection to a live listener the runtime URL points at.
+ * @intent Without FLECS_ADMIN_URL the compiled script exits 2 naming the variable, and so does an apply without a report file, an unknown option and the runtime URL given as the admin URL; none of them opens a connection to a live listener the runtime URL points at.
  * @guards D-2 and D-50 (spec 6 U10): the tool runs on the admin credential only and fails at the door; the connection counter turns "before connecting" from a promise into an observation.
  */
 void test("the script fails before connecting without an admin URL or a report", async () => {
   const bait = await listener();
-  const url = `postgres://jarvis_runtime:x@127.0.0.1:${bait.port}/jarvis`;
+  const url = `postgres://flecs_runtime:x@127.0.0.1:${bait.port}/flecs`;
   const tenant = randomUUID();
 
   try {
     const cases: [string[], NodeJS.ProcessEnv, RegExp][] = [
       [
         ["--tenant", tenant],
-        { JARVIS_RUNTIME_URL: url },
-        /JARVIS_ADMIN_URL is required/,
+        { FLECS_RUNTIME_URL: url },
+        /FLECS_ADMIN_URL is required/,
       ],
       [
         ["--rollback", "x.json"],
-        { JARVIS_RUNTIME_URL: url },
-        /JARVIS_ADMIN_URL is required/,
+        { FLECS_RUNTIME_URL: url },
+        /FLECS_ADMIN_URL is required/,
       ],
       [
         ["--tenant", tenant, "--apply"],
         {
-          JARVIS_ADMIN_URL: url.replace("jarvis_runtime", "postgres"),
-          JARVIS_RUNTIME_URL: url,
+          FLECS_ADMIN_URL: url.replace("flecs_runtime", "postgres"),
+          FLECS_RUNTIME_URL: url,
         },
         /--apply needs --report/,
       ],
       [
         ["--tenant", tenant, "--force"],
         {
-          JARVIS_ADMIN_URL: url.replace("jarvis_runtime", "postgres"),
-          JARVIS_RUNTIME_URL: url,
+          FLECS_ADMIN_URL: url.replace("flecs_runtime", "postgres"),
+          FLECS_RUNTIME_URL: url,
         },
         /force/,
       ],
       [
         ["--tenant", tenant],
-        { JARVIS_ADMIN_URL: url, JARVIS_RUNTIME_URL: url },
+        { FLECS_ADMIN_URL: url, FLECS_RUNTIME_URL: url },
         /same role and database/,
       ],
     ];
@@ -226,7 +226,7 @@ void test("a tenant without a Superuser and an acting actor that is not one are 
 void test("a disabled feature is refused and left disabled", async () => {
   const world = await legacyTenant({ one: [read] });
   await admin.query(
-    "UPDATE jarvis.features SET enabled=false WHERE tenant_id=$1 AND name='security.enabled'",
+    "UPDATE flecs.features SET enabled=false WHERE tenant_id=$1 AND name='security.enabled'",
     [world.tenant],
   );
   const before = await snapshot(world.tenant);
@@ -404,7 +404,7 @@ void test("a flip that would change what an actor may do is refused", async () =
 
 /**
  * @intent A cohort whose chain puts an include before an exclude is reported by the dry run and by the apply, as a warning that does not block, and after the apply its stored rules and version are exactly as they were: the tool never rewrites a chain.
- * @guards Spec 5.6 and 6 U10, a rule chain that depends on synapse position order is reported, not guessed; D-63: the report is the whole of the tool's answer to such a chain.
+ * @guards Spec 5.6 and 6 U10, a rule chain that depends on rule position order is reported, not guessed; D-63: the report is the whole of the tool's answer to such a chain.
  */
 void test("an order-dependent rule chain is reported and left untouched", async () => {
   const world = await legacyTenant({ one: [read] });
@@ -469,7 +469,7 @@ void test("a membership changed during the run is not overwritten", async () => 
     async ({ step, actor }) => {
       if (step === "flip" && actor === first) {
         await admin.query(
-          "UPDATE jarvis.memberships SET permissions=$3 WHERE tenant_id=$1 AND actor_id=$2",
+          "UPDATE flecs.memberships SET permissions=$3 WHERE tenant_id=$1 AND actor_id=$2",
           [world.tenant, first, [configure]],
         );
       }
@@ -553,11 +553,11 @@ void test("a rollback touches only what the report moved and only while it is st
     0,
   );
   await admin.query(
-    "UPDATE jarvis.memberships SET permissions=$3 WHERE tenant_id=$1 AND actor_id=$2",
+    "UPDATE flecs.memberships SET permissions=$3 WHERE tenant_id=$1 AND actor_id=$2",
     [world.tenant, world.actors.changed, [configure]],
   );
   await admin.query(
-    "DELETE FROM jarvis.memberships WHERE tenant_id=$1 AND actor_id=$2",
+    "DELETE FROM flecs.memberships WHERE tenant_id=$1 AND actor_id=$2",
     [world.tenant, world.actors.gone],
   );
   const report = await readJson(path);
@@ -613,7 +613,7 @@ void test("a legacy tenant moves to managed access and rolls back exactly", asyn
   const other = await legacyTenant({ stranger: [read] });
   // The same actor ids in another tenant: one on the same legacy array, one already managed. Both must survive the apply and the rollback.
   await admin.query(
-    "INSERT INTO jarvis.memberships (tenant_id, actor_id, permissions) VALUES ($1,$2,$3), ($1,$4,$5)",
+    "INSERT INTO flecs.memberships (tenant_id, actor_id, permissions) VALUES ($1,$2,$3), ($1,$4,$5)",
     [
       other.tenant,
       world.actors.first,

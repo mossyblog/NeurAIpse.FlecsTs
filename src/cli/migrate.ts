@@ -6,6 +6,10 @@ import {
 } from "../contracts/context";
 import { openRuntimePool } from "../postgres";
 import {
+  resolvePostgresSchema,
+  type PostgresSchemaConfig,
+} from "../postgres/schema";
+import {
   actingSuperuser,
   buildMigrateEngine,
   inspectMigrationTenant,
@@ -53,20 +57,25 @@ async function openApplyEngine(
   actor: string,
   tenant: string,
   buildEngine: SecurityEngineBuilder,
+  db?: PostgresSchemaConfig,
 ): Promise<{
   runtime: Pool;
   engine: MigrateEngine;
   context: VerifiedTenantContext;
   inspected: Awaited<ReturnType<typeof inspectMigrationTenant>>;
 }> {
-  const runtime = await openRuntimePool(runtimeUrl).catch((error: unknown) => {
+  const resolved = resolvePostgresSchema(db);
+  const runtime = await openRuntimePool(
+    runtimeUrl,
+    db ? { db } : undefined,
+  ).catch((error: unknown) => {
     throw new SeedRefusal(
-      `JARVIS_RUNTIME_URL must be the restricted jarvis_runtime role: ${error instanceof Error ? error.message : "refused"}`,
+      `FLECS_RUNTIME_URL must be the restricted ${resolved.runtimeRole} role: ${error instanceof Error ? error.message : "refused"}`,
     );
   });
 
   try {
-    const engine = buildMigrateEngine(runtime, actor, buildEngine);
+    const engine = buildMigrateEngine(runtime, actor, buildEngine, db);
     const context = await engine.authenticate(tenant);
     const inspected = await inspectMigrationTenant(engine, context);
     return { runtime, engine, context, inspected };
@@ -121,6 +130,7 @@ async function applyMigrationPlan(
       report,
       subjects: inspected.subjects,
       observe,
+      ...(options.db ? { db: options.db } : {}),
     },
     settled,
   );
@@ -135,6 +145,35 @@ async function applyMigrationPlan(
   };
 }
 
+function buildTenantPlanReport(
+  options: Extract<MigrateOptions, { mode: "plan" | "apply" }>,
+  facts: Awaited<ReturnType<typeof readTenantSecurityFacts>>,
+  acting: ReturnType<typeof actingSuperuser>,
+  inspected: Awaited<ReturnType<typeof inspectMigrationTenant>> | undefined,
+) {
+  const plan = planMigration({
+    members: facts.members,
+    superusers: facts.superusers,
+    declared: inspected?.declared ?? new Set(),
+    subjects: inspected?.subjects ?? new Map(),
+  });
+  const settled: Plan = {
+    ...plan,
+    blockers: acting.problem
+      ? [...plan.blockers, { reason: acting.problem }]
+      : plan.blockers,
+  };
+  const findings = inspected?.findings ?? [];
+  const report = reportOf(settled, findings, {
+    tenant: options.tenant,
+    mode: options.mode === "apply" ? "apply" : "dry-run",
+    ...(acting.actor ? { actingActor: acting.actor } : {}),
+    ...(inspected ? { containersNeeded: inspected.containers } : {}),
+    now: new Date(),
+  });
+  return { settled, findings, report };
+}
+
 /**
  * Plan or apply the migration of one tenant.
  */
@@ -144,19 +183,24 @@ export async function migrateTenant(
   observe?: MigrateObserver,
   buildEngine: SecurityEngineBuilder = defaultSecurityEngine,
 ): Promise<MigrateSummary> {
+  resolvePostgresSchema(options.db);
   const { runtimeUrl } = urls;
 
   if (!runtimeUrl) {
-    throw new SeedUsageError("JARVIS_RUNTIME_URL is required");
+    throw new SeedUsageError("FLECS_RUNTIME_URL is required");
   }
 
   const admin = await connectAdmin(urls.adminUrl);
   let runtime: Pool | undefined;
 
   try {
-    await requireAdminRole(admin);
-    await lockTenant(admin, options.tenant);
-    const facts = await readTenantSecurityFacts(admin, options.tenant);
+    await requireAdminRole(admin, options.db);
+    await lockTenant(admin, options.tenant, options.db);
+    const facts = await readTenantSecurityFacts(
+      admin,
+      options.tenant,
+      options.db,
+    );
 
     if (facts.featureEnabled !== true) {
       throw new SeedRefusal(
@@ -171,31 +215,16 @@ export async function migrateTenant(
           acting.actor,
           options.tenant,
           buildEngine,
+          options.db,
         )
       : undefined;
     runtime = opened?.runtime;
-    const plan = planMigration({
-      members: facts.members,
-      superusers: facts.superusers,
-      declared: opened?.inspected.declared ?? new Set(),
-      subjects: opened?.inspected.subjects ?? new Map(),
-    });
-    const settled: Plan = {
-      ...plan,
-      blockers: acting.problem
-        ? [...plan.blockers, { reason: acting.problem }]
-        : plan.blockers,
-    };
-    const findings = opened?.inspected.findings ?? [];
-    const report = reportOf(settled, findings, {
-      tenant: options.tenant,
-      mode: options.mode === "apply" ? "apply" : "dry-run",
-      ...(acting.actor ? { actingActor: acting.actor } : {}),
-      ...(opened?.inspected
-        ? { containersNeeded: opened.inspected.containers }
-        : {}),
-      now: new Date(),
-    });
+    const { settled, findings, report } = buildTenantPlanReport(
+      options,
+      facts,
+      acting,
+      opened?.inspected,
+    );
 
     if (options.mode === "plan") {
       if (options.report) {
@@ -255,13 +284,14 @@ export async function rollbackMigration(
   options: Extract<MigrateOptions, { mode: "rollback" }>,
   urls: MigrateUrls,
 ): Promise<RollbackSummary> {
+  resolvePostgresSchema(options.db);
   const report = await loadRollbackReport(options);
   const tenant = report.tenant.toLowerCase();
   const admin = await connectAdmin(urls.adminUrl);
 
   try {
-    await requireAdminRole(admin);
-    await lockTenant(admin, tenant);
+    await requireAdminRole(admin, options.db);
+    await lockTenant(admin, tenant, options.db);
     const restored: string[] = [];
     const skipped: { actor: string; reason: string }[] = [];
 
@@ -270,18 +300,24 @@ export async function rollbackMigration(
         continue;
       }
 
-      const outcome = await inTenant(admin, tenant, "write", async (tx) => {
-        const written = await tx.query(
-          `UPDATE jarvis.memberships SET permissions = $3::text[]
+      const outcome = await inTenant(
+        admin,
+        tenant,
+        "write",
+        async (tx) => {
+          const written = await tx.query(
+            `UPDATE flecs.memberships SET permissions = $3::text[]
            WHERE tenant_id = $1 AND actor_id = $2 AND permissions = ARRAY[$4]::text[]`,
-          [tenant, entry.actor, entry.previous, managedAccessMarker],
-        );
-        const { rows } = await tx.query<{ permissions: string[] }>(
-          "SELECT permissions FROM jarvis.memberships WHERE tenant_id = $1 AND actor_id = $2",
-          [tenant, entry.actor],
-        );
-        return { written: written.rowCount === 1, now: rows[0]?.permissions };
-      });
+            [tenant, entry.actor, entry.previous, managedAccessMarker],
+          );
+          const { rows } = await tx.query<{ permissions: string[] }>(
+            "SELECT permissions FROM flecs.memberships WHERE tenant_id = $1 AND actor_id = $2",
+            [tenant, entry.actor],
+          );
+          return { written: written.rowCount === 1, now: rows[0]?.permissions };
+        },
+        options.db,
+      );
 
       if (outcome.written) {
         restored.push(entry.actor);
@@ -320,9 +356,14 @@ export async function runMigrateCli(
   env: NodeJS.ProcessEnv,
   out: MigrateOutput,
   buildEngine: SecurityEngineBuilder = defaultSecurityEngine,
+  db?: PostgresSchemaConfig,
 ): Promise<number> {
   try {
-    const options = parseMigrateArguments(argv);
+    const parsed = parseMigrateArguments(argv);
+    const mergedDb = db || parsed.db ? { ...db, ...parsed.db } : undefined;
+    const options: MigrateOptions = mergedDb
+      ? { ...parsed, db: mergedDb }
+      : parsed;
     const urls = readMigrateUrls(env, options);
 
     if (options.mode === "rollback") {

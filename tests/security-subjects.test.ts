@@ -220,7 +220,7 @@ void test("System roles and the Root are immutable through every route", async (
   const superuser = world.id("superuserRole");
   const reader = world.id("reader");
   const permission = async (session: Session) =>
-    session.lookup("Security::Permission::invoice.read");
+    session.lookup("Security::Permission::docs.read");
 
   for (const [name, write] of Object.entries({
     "add a grant": async (session: Session, role: string) =>
@@ -258,7 +258,7 @@ void test("System roles and the Root are immutable through every route", async (
   await assert.rejects(
     world.security.roles.trySave(
       root,
-      { roleId: superuser, version: 0, actions: ["invoice.read"] },
+      { roleId: superuser, version: 0, actions: ["docs.read"] },
       key(),
     ),
     refused("forbidden"),
@@ -411,7 +411,7 @@ void test("a suspended or expiring Superuser has no authority", async () => {
     await assert.rejects(
       world.security.roles.trySave(
         weak,
-        { roleId: world.id("reader"), version: 0, actions: ["invoice.read"] },
+        { roleId: world.id("reader"), version: 0, actions: ["docs.read"] },
         key(),
       ),
       refused("forbidden"),
@@ -561,7 +561,7 @@ void test("offboarding clears access and a re-save starts clean", async () => {
   );
   await world.inspect("root", async (tx) => {
     const subject = await tx.entity(securitySubjectPath(leaver));
-    const permission = await tx.lookup("Security::Permission::invoice.read");
+    const permission = await tx.lookup("Security::Permission::docs.read");
     await subject.set(world.definitions.facts, { department: "Sales" });
 
     if (permission) {
@@ -678,7 +678,7 @@ void test("a Superuser configures roles with its widened ceiling and reads the c
     {
       roleId: world.id("reader"),
       version: 0,
-      actions: ["invoice.read", "security.users.save"],
+      actions: ["docs.read", "security.users.save"],
     },
     key(),
   );
@@ -687,7 +687,7 @@ void test("a Superuser configures roles with its widened ceiling and reads the c
   assert.deepEqual(
     [...after].filter(([, held]) => held).map(([action]) => action),
     declared.filter((action) =>
-      ["invoice.read", "security.users.save"].includes(action),
+      ["docs.read", "security.users.save"].includes(action),
     ),
   );
   await assert.rejects(
@@ -719,7 +719,7 @@ void test("the managed resolver gives a Superuser every declared action and fail
   assert.equal(await asked(resolver, "member", "security.users.save"), false);
   assert.equal(await asked(resolver, "root", "never.declared"), false);
   await assert.rejects(
-    asked(buildSecurityResolver(world.definitions), "root", "invoice.read"),
+    asked(buildSecurityResolver(world.definitions), "root", "docs.read"),
     (error: unknown) =>
       error instanceof InvariantError &&
       /needs the catalogue/.test(error.message),

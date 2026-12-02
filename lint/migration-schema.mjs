@@ -202,12 +202,6 @@ function normalize(tokens) {
 }
 
 const statementOf = (sql) => normalize(tokenizeSql(sql));
-const tenantPredicate =
-  "tenant_id = nullif(current_setting('jarvis.tenant_id', true), '')::uuid";
-const canonicalPolicy = (table) =>
-  statementOf(
-    `CREATE POLICY tenant ON jarvis.${table} USING (${tenantPredicate}) WITH CHECK (${tenantPredicate})`,
-  );
 
 function statements(tokens) {
   const result = [[]];
@@ -281,44 +275,69 @@ const forwardOnly =
 /**
  * Create a migration inspector for a core + optional domain-specific inventory.
  */
-export function createMigrationInspector(overrides = {}) {
+export function createMigrationInspector(options = {}) {
+  const schema = options.schema ?? "flecs";
+  const runtimeRole = options.runtimeRole ?? "flecs_runtime";
+  const provisionerRole = options.provisionerRole ?? "flecs_provisioner";
+  const gucPrefix = options.gucPrefix ?? schema;
+  const revokeRoles = Array.isArray(options.revokeRoles)
+    ? options.revokeRoles.join(", ")
+    : (options.revokeRoles ?? "PUBLIC");
+  const isDefaultInventory =
+    schema === "flecs" &&
+    runtimeRole === "flecs_runtime" &&
+    provisionerRole === "flecs_provisioner" &&
+    gucPrefix === "flecs" &&
+    options.historical === undefined;
+  const inventory = isDefaultInventory
+    ? defaultInventory
+    : defaultInventory.createCoreMigrationInventory({
+        schema,
+        runtimeRole,
+        provisionerRole,
+        gucPrefix,
+        historical: options.historical,
+      });
+  const tenantPredicate = `tenant_id = nullif(current_setting('${gucPrefix}.tenant_id', true), '')::uuid`;
+  const canonicalPolicy = (table) =>
+    statementOf(
+      `CREATE POLICY tenant ON ${schema}.${table} USING (${tenantPredicate}) WITH CHECK (${tenantPredicate})`,
+    );
+
   const cfg = {
-    tables: overrides.tables ?? defaultInventory.tables,
-    historical: overrides.historical ?? defaultInventory.historical,
-    sequences: overrides.sequences ?? defaultInventory.sequences,
-    functions: overrides.functions ?? defaultInventory.functions,
-    retiredTables: overrides.retiredTables ?? defaultInventory.retiredTables,
-    retiredColumns:
-      overrides.retiredColumns ?? defaultInventory.retiredColumns,
-    retiredSequences:
-      overrides.retiredSequences ?? defaultInventory.retiredSequences,
-    retiredFunctions:
-      overrides.retiredFunctions ?? defaultInventory.retiredFunctions,
-    tableConstraints:
-      overrides.tableConstraints ?? defaultInventory.tableConstraints,
-    reviewedSchemas:
-      overrides.reviewedSchemas ?? defaultInventory.reviewedSchemas,
-    reviewedRoles: overrides.reviewedRoles ?? defaultInventory.reviewedRoles,
+    schema,
+    runtimeRole,
+    provisionerRole,
+    gucPrefix,
+    revokeRoles,
+    tables: options.tables ?? inventory.tables,
+    historical: inventory.historical,
+    sequences: options.sequences ?? inventory.sequences,
+    functions: options.functions ?? inventory.functions,
+    retiredTables: options.retiredTables ?? inventory.retiredTables,
+    retiredColumns: options.retiredColumns ?? inventory.retiredColumns,
+    retiredSequences: options.retiredSequences ?? inventory.retiredSequences,
+    retiredFunctions: options.retiredFunctions ?? inventory.retiredFunctions,
+    tableConstraints: options.tableConstraints ?? inventory.tableConstraints,
+    reviewedSchemas: options.reviewedSchemas ?? inventory.reviewedSchemas,
+    reviewedRoles: options.reviewedRoles ?? inventory.reviewedRoles,
     reviewedPolicyChanges:
-      overrides.reviewedPolicyChanges ?? defaultInventory.reviewedPolicyChanges,
+      options.reviewedPolicyChanges ?? inventory.reviewedPolicyChanges,
     reviewedCustomPolicies:
-      overrides.reviewedCustomPolicies ??
-      defaultInventory.reviewedCustomPolicies,
+      options.reviewedCustomPolicies ?? inventory.reviewedCustomPolicies,
     reviewedProvisionerGrants:
-      overrides.reviewedProvisionerGrants ??
-      defaultInventory.reviewedProvisionerGrants,
-    reviewedCustomGrants: overrides.reviewedCustomGrants ?? [],
-    customRlsSchemas: new Set(overrides.customRlsSchemas ?? []),
-    customGrantLabel: overrides.customGrantLabel ?? "custom schema",
-    extraQualifiedSchemas: new Set(overrides.extraQualifiedSchemas ?? []),
+      options.reviewedProvisionerGrants ?? inventory.reviewedProvisionerGrants,
+    reviewedCustomGrants: options.reviewedCustomGrants ?? [],
+    customRlsSchemas: new Set(options.customRlsSchemas ?? []),
+    customGrantLabel: options.customGrantLabel ?? "custom schema",
+    extraQualifiedSchemas: new Set(options.extraQualifiedSchemas ?? []),
     reviewedFunctionDefinitions:
-      overrides.reviewedFunctionDefinitions ??
-      defaultInventory.reviewedFunctionDefinitions,
-    definerFunctions:
-      overrides.definerFunctions ?? defaultInventory.definerFunctions,
+      options.reviewedFunctionDefinitions ??
+      inventory.reviewedFunctionDefinitions,
+    definerFunctions: options.definerFunctions ?? inventory.definerFunctions,
     reviewedFunctionAlterations:
-      overrides.reviewedFunctionAlterations ??
-      defaultInventory.reviewedFunctionAlterations,
+      options.reviewedFunctionAlterations ??
+      inventory.reviewedFunctionAlterations,
   };
 
   const newestPinned = cfg.historical.size
@@ -745,19 +764,23 @@ export function createMigrationInspector(overrides = {}) {
         let start = skip(tokens, 1, ["unlogged"]);
         start = skip(tokens, start + 1, ["if", "not", "exists"]);
         const target = name(tokens, start).value;
-        const schema = target?.split(".")[0];
+        const targetSchema = target?.split(".")[0];
 
         if (
-          schema === "jarvis" ||
-          (schema && cfg.customRlsSchemas.has(schema))
+          targetSchema === cfg.schema ||
+          (targetSchema && cfg.customRlsSchemas.has(targetSchema))
         ) {
           created.push(target);
         }
       } else if (word(tokens[0], "create") && word(tokens[1], "policy")) {
         const target = name(tokens, tokens.findIndex((t) => word(t, "on")) + 1);
+        const schemaPrefix = `${cfg.schema}.`;
+        const tableName = target.value?.startsWith(schemaPrefix)
+          ? target.value.slice(schemaPrefix.length)
+          : target.value;
 
         if (
-          text !== canonicalPolicy(target.value?.replace(/^jarvis\./, "")) &&
+          text !== canonicalPolicy(tableName) &&
           !reviewedStatements.customPolicies.has(text) &&
           !/^create policy \S+ on \S+ as restrictive /.test(text)
         ) {
@@ -808,9 +831,12 @@ export function createMigrationInspector(overrides = {}) {
           .filter((entry) => !symbol(entry, ","))
           .map((entry) => identifier(entry));
 
-        if (to < 0 || grantees.some((grantee) => grantee !== "jarvis_runtime")) {
+        if (
+          to < 0 ||
+          grantees.some((grantee) => grantee !== cfg.runtimeRole)
+        ) {
           issues.push(
-            `line ${line} may only grant to jarvis_runtime, never anon, authenticated or public`,
+            `line ${line} may only grant to ${cfg.runtimeRole}, never other roles or public`,
           );
         }
       }
@@ -819,8 +845,8 @@ export function createMigrationInspector(overrides = {}) {
     for (const fq of created) {
       const has = (predicate) =>
         list.some(({ text, procedural }) => !procedural && predicate(text));
-      const schema = fq.split(".")[0];
-      const isCustomSchema = cfg.customRlsSchemas.has(schema);
+      const targetSchema = fq.split(".")[0];
+      const isCustomSchema = cfg.customRlsSchemas.has(targetSchema);
       const missing = [
         [
           `alter table ${fq} enable row level security`,
@@ -857,7 +883,10 @@ export function createMigrationInspector(overrides = {}) {
           missing.push(`a reviewed ${cfg.customGrantLabel} GRANT`);
         }
       } else {
-        const table = fq.slice(7);
+        const schemaPrefix = `${cfg.schema}.`;
+        const table = fq.startsWith(schemaPrefix)
+          ? fq.slice(schemaPrefix.length)
+          : fq;
 
         if (!has((text) => text === canonicalPolicy(table))) {
           missing.push("the canonical tenant policy");
@@ -867,11 +896,11 @@ export function createMigrationInspector(overrides = {}) {
           (text) =>
             text.startsWith("grant ") &&
             text.split(/[ ,]/).includes(fq) &&
-            / to jarvis_runtime$/.test(text),
+            text.endsWith(` to ${cfg.runtimeRole}`),
         );
 
         if (!granted) {
-          missing.push("a GRANT to jarvis_runtime");
+          missing.push(`a GRANT to ${cfg.runtimeRole}`);
         }
       }
 
@@ -929,7 +958,7 @@ export function createMigrationInspector(overrides = {}) {
         const next = body[at + 1];
         const qualified =
           symbol(next, "(") ||
-          ((word(next, "jarvis") ||
+          ((identifier(next) === cfg.schema ||
             word(next, "pg_catalog") ||
             (next?.kind === "word" &&
               cfg.extraQualifiedSchemas.has(next.value))) &&
@@ -965,15 +994,24 @@ export function createMigrationInspector(overrides = {}) {
     for (const target of created) {
       const def = cfg.reviewedFunctionDefinitions[target];
       const { signature, triggerOnly } = def;
+      const revokedRoleList = cfg.revokeRoles
+        .split(",")
+        .map((role) => role.trim())
+        .filter(Boolean);
+      const triggerRevokeRoles = revokedRoleList.some(
+        (role) => role.toLowerCase() === cfg.runtimeRole.toLowerCase(),
+      )
+        ? cfg.revokeRoles
+        : [...revokedRoleList, cfg.runtimeRole].join(", ");
       const requiredStatements =
         def.requiredStatements ??
         (triggerOnly
           ? [
-              `REVOKE ALL ON FUNCTION ${signature} FROM ${def.revokeRoles ?? "PUBLIC, anon, authenticated, jarvis_runtime"}`,
+              `REVOKE ALL ON FUNCTION ${signature} FROM ${def.revokeRoles ?? triggerRevokeRoles}`,
             ]
           : [
-              `REVOKE ALL ON FUNCTION ${signature} FROM PUBLIC, anon, authenticated`,
-              `GRANT EXECUTE ON FUNCTION ${signature} TO jarvis_runtime`,
+              `REVOKE ALL ON FUNCTION ${signature} FROM ${def.revokeRoles ?? cfg.revokeRoles}`,
+              `GRANT EXECUTE ON FUNCTION ${signature} TO ${cfg.runtimeRole}`,
             ]);
 
       for (const required of requiredStatements) {

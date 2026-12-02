@@ -140,15 +140,15 @@ export async function seedLegacyData(
 ): Promise<Record<string, string>> {
   const { definitions: defs } = world;
   return world.build(async (tx) => {
-    const read = await named(tx, world, "p:read", "permission", "invoice.read");
+    const read = await named(tx, world, "p:read", "permission", "docs.read");
     const create = await named(
       tx,
       world,
       "p:create",
       "permission",
-      "invoice.create",
+      "docs.write",
     );
-    const gone = await named(tx, world, "p:gone", "permission", "invoice.void");
+    const gone = await named(tx, world, "p:gone", "permission", "docs.archive");
     const viewer = await named(tx, world, "r:viewer", "role");
     const editor = await named(tx, world, "r:editor", "role");
     const empty = await named(tx, world, "r:empty", "role");

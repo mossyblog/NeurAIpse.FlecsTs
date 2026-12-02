@@ -9,12 +9,12 @@ import { childOfName } from "../src/ecs/definition";
 import { StorageConflict } from "../src/ecs/errors";
 import type { StorageTransaction } from "../src/ecs/storage";
 
-const runtimeUrl = process.env.JARVIS_RUNTIME_URL;
-const adminUrl = process.env.JARVIS_ADMIN_URL;
+const runtimeUrl = process.env.FLECS_RUNTIME_URL;
+const adminUrl = process.env.FLECS_ADMIN_URL;
 
 if (!runtimeUrl || !adminUrl) {
   throw new Error(
-    "JARVIS_RUNTIME_URL and JARVIS_ADMIN_URL are required; integration tests never skip",
+    "FLECS_RUNTIME_URL and FLECS_ADMIN_URL are required; integration tests never skip",
   );
 }
 
@@ -55,12 +55,12 @@ function barrier() {
 async function openTenant(count: number) {
   const tenant = randomUUID();
   const ids = Array.from({ length: count }, () => randomUUID());
-  await admin.query("INSERT INTO jarvis.memberships VALUES ($1,$2,'{}')", [
+  await admin.query("INSERT INTO flecs.memberships VALUES ($1,$2,'{}')", [
     tenant,
     actor,
   ]);
   await admin.query(
-    `INSERT INTO jarvis.entities (tenant_id, id)
+    `INSERT INTO flecs.entities (tenant_id, id)
      SELECT $1, u.id FROM unnest($2::uuid[]) AS u(id)`,
     [tenant, ids],
   );
@@ -78,7 +78,7 @@ async function openTenant(count: number) {
 async function seedChain(tenant: string, length: number) {
   const ids = Array.from({ length }, () => randomUUID());
   await admin.query(
-    `INSERT INTO jarvis.entities (tenant_id, id, parent_id)
+    `INSERT INTO flecs.entities (tenant_id, id, parent_id)
      SELECT $1, u.id, u.parent_id
      FROM unnest($2::uuid[], $3::uuid[]) AS u(id, parent_id)`,
     [tenant, ids, ids.map((_, index) => (index === 0 ? null : ids[index - 1]))],
@@ -94,7 +94,7 @@ async function seedChain(tenant: string, length: number) {
  */
 async function readParents(tenant: string) {
   const { rows } = await admin.query<{ id: string; parent_id: string | null }>(
-    "SELECT id, parent_id FROM jarvis.entities WHERE tenant_id=$1",
+    "SELECT id, parent_id FROM flecs.entities WHERE tenant_id=$1",
     [tenant],
   );
 
@@ -271,11 +271,11 @@ void test(
     assert.ok(x1 && y1 && x2 && y2);
     // Y1 sits under X2 and Y2 sits under X1; X1->Y1 plus X2->Y2 would close a loop.
     await admin.query(
-      "UPDATE jarvis.entities SET parent_id=$3 WHERE tenant_id=$1 AND id=$2",
+      "UPDATE flecs.entities SET parent_id=$3 WHERE tenant_id=$1 AND id=$2",
       [tenant, y1, x2],
     );
     await admin.query(
-      "UPDATE jarvis.entities SET parent_id=$3 WHERE tenant_id=$1 AND id=$2",
+      "UPDATE flecs.entities SET parent_id=$3 WHERE tenant_id=$1 AND id=$2",
       [tenant, y2, x1],
     );
 

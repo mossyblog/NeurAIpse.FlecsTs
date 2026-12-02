@@ -97,7 +97,7 @@ function createPlanState(
       : undefined;
   const grantFilter = grantPermission
     ? (entityExpr: string) =>
-        `EXISTS (SELECT 1 FROM jarvis.resource_grants rg WHERE rg.tenant_id=$1 AND rg.resource_id=${entityExpr} AND rg.permission=${grantPermission} AND rg.actor_id=${actorSettingSql})`
+        `EXISTS (SELECT 1 FROM flecs.resource_grants rg WHERE rg.tenant_id=$1 AND rg.resource_id=${entityExpr} AND rg.permission=${grantPermission} AND rg.actor_id=${actorSettingSql})`
     : undefined;
 
   if (grantFilter) {
@@ -130,7 +130,7 @@ function createPlanState(
     hiddenSources,
     baseClause: !hasSubject
       ? "FROM (SELECT $1::uuid AS tenant_id, NULL::uuid AS id) e"
-      : "FROM jarvis.entities e",
+      : "FROM flecs.entities e",
   };
   return { state, parameters, hasSubject };
 }

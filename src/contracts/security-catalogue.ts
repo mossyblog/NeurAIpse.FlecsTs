@@ -2,7 +2,7 @@ import { z } from "zod";
 import { managedAccessMarker } from "./context";
 
 /**
- * A permission action: dotted lowercase words (`invoice.read`), never the managed-access marker.
+ * A permission action: dotted lowercase words (`documents.read`), never the managed-access marker.
  * Hyphenated keys do not satisfy it. The one definition: the catalogue, role plans and routes share it.
  */
 export const actionSchema = z
@@ -26,7 +26,7 @@ export const permissionVerbSchema = z.enum([
 
 export type PermissionVerb = z.infer<typeof permissionVerbSchema>;
 
-/** Dotted lowercase key of a feature flag (`invoicing.enabled`); the same shape an action has. */
+/** Dotted lowercase key of a feature flag (`documents.enabled`); the same shape an action has. */
 const featureKeySchema = z
   .string()
   .regex(/^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)+$/);

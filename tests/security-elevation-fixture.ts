@@ -28,7 +28,7 @@ export const department = (name: string) =>
 type Options = Parameters<typeof subjectsWorld>[1];
 
 /**
- * A tenant with a Superuser, a suspended Superuser, a delegated administrator with a ceiling of its own (read invoices
+ * A tenant with a Superuser, a suspended Superuser, a delegated administrator with a ceiling of its own (read documents
  * and suspend) and every security grant on everything seeded, a suspended member and a bystander.
  */
 export const elevationWorld = async (options: Options = {}) => {
@@ -51,9 +51,9 @@ export const elevationWorld = async (options: Options = {}) => {
     options,
   );
   await setCeiling(world, "admin", [
-    "invoice.read",
-    "invoice.save",
-    "invoice.void",
+    "docs.read",
+    "docs.save",
+    "docs.archive",
     "security.suspend",
     "security.preview",
   ]);

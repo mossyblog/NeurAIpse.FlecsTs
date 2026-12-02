@@ -6,12 +6,12 @@ import { postgresAdapter } from "../src/postgres";
 import { registerCharacterization } from "./ecs-characterization-cases";
 import type { CharStore } from "./ecs-characterization-fronts";
 
-const runtimeUrl = process.env.JARVIS_RUNTIME_URL;
-const adminUrl = process.env.JARVIS_ADMIN_URL;
+const runtimeUrl = process.env.FLECS_RUNTIME_URL;
+const adminUrl = process.env.FLECS_ADMIN_URL;
 
 if (!runtimeUrl || !adminUrl) {
   throw new Error(
-    "JARVIS_RUNTIME_URL and JARVIS_ADMIN_URL are required; integration tests never skip",
+    "FLECS_RUNTIME_URL and FLECS_ADMIN_URL are required; integration tests never skip",
   );
 }
 
@@ -30,11 +30,11 @@ const postgresStore: CharStore = {
     const tenantId = randomUUID();
     const actorId = randomUUID();
     await admin.query(
-      "INSERT INTO jarvis.memberships (tenant_id, actor_id, permissions) VALUES ($1,$2,ARRAY['dal.write','dal.read'])",
+      "INSERT INTO flecs.memberships (tenant_id, actor_id, permissions) VALUES ($1,$2,ARRAY['dal.write','dal.read'])",
       [tenantId, actorId],
     );
     await admin.query(
-      "INSERT INTO jarvis.features (tenant_id, name, enabled) VALUES ($1,'dal.enabled',true)",
+      "INSERT INTO flecs.features (tenant_id, name, enabled) VALUES ($1,'dal.enabled',true)",
       [tenantId],
     );
     return {

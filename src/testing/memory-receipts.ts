@@ -98,7 +98,7 @@ async function storeNewReceipt<R extends string | CommandResult<unknown>>(
   if (
     typeof payload === "object" &&
     payload !== null &&
-    Object.hasOwn(payload, "$jarvisDestructedResult")
+    Object.hasOwn(payload, "$flecsDestructedResult")
   ) {
     throw new AccessError("validation_failed", "reserved receipt field");
   }

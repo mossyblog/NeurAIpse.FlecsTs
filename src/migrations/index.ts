@@ -1,10 +1,168 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { InvariantError } from "../ecs/errors";
 
 /** Minimal query-capable SQL client (`pg.Client` / `pg.PoolClient`) for migration execution. */
 export type MigrationSqlClient = Readonly<{
   query(text: string): Promise<unknown>;
 }>;
+
+/** Optional PostgreSQL schema, role, GUC prefix, and refusal SQLSTATE overrides for rendering migrations. */
+export type MigrationSchemaConfig = Readonly<{
+  schema?: string;
+  runtimeRole?: string;
+  provisionerRole?: string;
+  gucPrefix?: string;
+  refusalSqlStates?: readonly string[];
+}>;
+
+const sqlIdentifierPattern = /^[a-z_][a-z0-9_]{0,62}$/;
+const sqlStatePattern = /^[A-Z0-9]{5}$/;
+const defaultRefusalSqlStates = ["FS001", "FS002", "FS003"] as const;
+const migrationRewritePattern = new RegExp(
+  [
+    "'flecs\\.tenant_id'",
+    "'flecs\\.actor_id'",
+    "'flecs'",
+    "'(FS00[123])'",
+    "\\bflecs_runtime\\b",
+    "\\bflecs_provisioner\\b",
+    "\\bflecs\\.(?!tenant_id\\b|actor_id\\b)([a-z_][a-z0-9_]*)\\b",
+    "([Ss][Cc][Hh][Ee][Mm][Aa](?:\\s+[Ii][Ff]\\s+(?:[Nn][Oo][Tt]\\s+)?[Ee][Xx][Ii][Ss][Tt][Ss])?\\s+)flecs\\b(?!\\.)",
+    "([Ss][Ee][Aa][Rr][Cc][Hh]_[Pp][Aa][Tt][Hh]\\s*(?:=|[Tt][Oo])\\s*(?:[A-Za-z_][A-Za-z0-9_]*\\s*,\\s*)*)flecs\\b(?!\\.)",
+  ].join("|"),
+  "g",
+);
+
+function validateIdentifier(value: string, label: string): string {
+  if (!sqlIdentifierPattern.test(value)) {
+    throw new InvariantError(`invalid PostgreSQL ${label} identifier`);
+  }
+
+  return value;
+}
+
+function validateSqlStates(
+  states: readonly string[],
+): readonly [string, string, string] {
+  for (const state of states) {
+    if (!sqlStatePattern.test(state)) {
+      throw new InvariantError("invalid PostgreSQL SQLSTATE");
+    }
+  }
+
+  return [
+    states[0] ?? defaultRefusalSqlStates[0],
+    states[1] ?? defaultRefusalSqlStates[1],
+    states[2] ?? defaultRefusalSqlStates[2],
+  ];
+}
+
+function resolveMigrationSchema(db?: MigrationSchemaConfig) {
+  if (!db) {
+    return undefined;
+  }
+
+  const schema = validateIdentifier(db.schema ?? "flecs", "schema");
+  const runtimeRole = validateIdentifier(
+    db.runtimeRole ?? "flecs_runtime",
+    "runtimeRole",
+  );
+  const provisionerRole = validateIdentifier(
+    db.provisionerRole ?? "flecs_provisioner",
+    "provisionerRole",
+  );
+  const gucPrefix = validateIdentifier(db.gucPrefix ?? schema, "gucPrefix");
+  const sqlStates = validateSqlStates(
+    db.refusalSqlStates ?? defaultRefusalSqlStates,
+  );
+  const isDefault =
+    schema === "flecs" &&
+    runtimeRole === "flecs_runtime" &&
+    provisionerRole === "flecs_provisioner" &&
+    gucPrefix === "flecs" &&
+    sqlStates[0] === defaultRefusalSqlStates[0] &&
+    sqlStates[1] === defaultRefusalSqlStates[1] &&
+    sqlStates[2] === defaultRefusalSqlStates[2];
+
+  if (isDefault) {
+    return undefined;
+  }
+
+  return {
+    schema,
+    runtimeRole,
+    provisionerRole,
+    tenantSetting: `${gucPrefix}.tenant_id`,
+    actorSetting: `${gucPrefix}.actor_id`,
+    sqlStates: {
+      FS001: sqlStates[0],
+      FS002: sqlStates[1],
+      FS003: sqlStates[2],
+    } as Record<string, string>,
+  };
+}
+
+/** Rewrite default `flecs` schema, role, GUC, and SQLSTATE identifiers in migration SQL when `db` overrides defaults. */
+export function renderMigrationSql(
+  sql: string,
+  db?: MigrationSchemaConfig,
+): string {
+  const target = resolveMigrationSchema(db);
+
+  if (!target) {
+    return sql;
+  }
+
+  return sql.replace(
+    migrationRewritePattern,
+    (
+      match,
+      sqlState: string | undefined,
+      objectName: string | undefined,
+      schemaPrefix: string | undefined,
+      searchPathPrefix: string | undefined,
+    ) => {
+      if (match === "'flecs.tenant_id'") {
+        return `'${target.tenantSetting}'`;
+      }
+
+      if (match === "'flecs.actor_id'") {
+        return `'${target.actorSetting}'`;
+      }
+
+      if (match === "'flecs'") {
+        return `'${target.schema}'`;
+      }
+
+      if (sqlState !== undefined) {
+        return `'${target.sqlStates[sqlState] ?? sqlState}'`;
+      }
+
+      if (match === "flecs_runtime") {
+        return target.runtimeRole;
+      }
+
+      if (match === "flecs_provisioner") {
+        return target.provisionerRole;
+      }
+
+      if (objectName !== undefined) {
+        return `${target.schema}.${objectName}`;
+      }
+
+      if (schemaPrefix !== undefined) {
+        return `${schemaPrefix}${target.schema}`;
+      }
+
+      if (searchPathPrefix !== undefined) {
+        return `${searchPathPrefix}${target.schema}`;
+      }
+
+      return match;
+    },
+  );
+}
 
 function resolveMigrationsDir(): string {
   const candidates = [
@@ -174,10 +332,14 @@ export async function applyMigration(
 export async function applyAllMigrations(
   client: MigrationSqlClient,
   extraDirectories: readonly string[] = [],
+  db?: MigrationSchemaConfig,
 ): Promise<void> {
+  renderMigrationSql("", db);
+
   for (const directory of [migrationsDir, ...extraDirectories]) {
     for (const file of listMigrations(directory)) {
-      await applyMigration(client, file, readMigration(file, directory));
+      const sql = renderMigrationSql(readMigration(file, directory), db);
+      await applyMigration(client, file, sql);
     }
   }
 }

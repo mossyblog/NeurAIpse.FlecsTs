@@ -19,7 +19,7 @@ export async function requirePolicy(
   const policy = await client.query(
     `SELECT $3 = ANY(m.permissions) AS permitted, $5 = ANY(m.permissions) AS managed,
        coalesce(f.enabled, false) AS enabled
-     FROM jarvis.memberships m LEFT JOIN jarvis.features f
+     FROM flecs.memberships m LEFT JOIN flecs.features f
        ON f.tenant_id=m.tenant_id AND f.name=$4
      WHERE m.tenant_id=$1 AND m.actor_id=$2`,
     [

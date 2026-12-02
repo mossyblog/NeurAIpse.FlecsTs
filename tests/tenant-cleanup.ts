@@ -20,7 +20,7 @@ export async function cleanupTenant(
     "stream_heads",
   ]) {
     await admin.query(
-      `DELETE FROM jarvis.${table} WHERE tenant_id=ANY($1::uuid[])`,
+      `DELETE FROM flecs.${table} WHERE tenant_id=ANY($1::uuid[])`,
       [ids],
     );
   }

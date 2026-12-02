@@ -87,8 +87,7 @@ class StreamPump<T> {
         options?.maxInterval ?? Math.min(5_000, this.#baseInterval * 5),
       ),
     );
-    const maxDurationMs =
-      options?.maxDurationMs ?? (process.env.VERCEL ? 50_000 : undefined);
+    const maxDurationMs = options?.maxDurationMs;
     this.#deadline =
       maxDurationMs !== undefined ? Date.now() + maxDurationMs : undefined;
     this.#currentInterval = this.#baseInterval;

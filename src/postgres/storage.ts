@@ -40,11 +40,17 @@ function storage(
   tenant: string,
   operationAccess?: OperationAccess,
   extensions?: Readonly<Record<string, PostgresExtensionFactory>>,
+  extensionClient?: PoolClient,
 ): StorageTransaction {
   const scope = { client: c, tenant };
   const hierarchy = hierarchyStorage(scope);
   return {
-    capabilities: capabilitiesOf(scope, operationAccess, extensions),
+    capabilities: capabilitiesOf(
+      scope,
+      operationAccess,
+      extensions,
+      extensionClient,
+    ),
     ...lockStorage(scope),
     ...entityStorage(scope),
     ...entityShapeStorage(scope),
@@ -128,9 +134,16 @@ export async function scopedStorage<T>(
   callback: (tx: StorageTransaction) => Promise<T>,
   operationAccess?: OperationAccess,
   extensions?: Readonly<Record<string, PostgresExtensionFactory>>,
+  extensionClient?: PoolClient,
 ): Promise<T> {
   let active = true;
-  const original = storage(c, tenant, operationAccess, extensions);
+  const original = storage(
+    c,
+    tenant,
+    operationAccess,
+    extensions,
+    extensionClient,
+  );
   const capabilities = guardCapabilities(original.capabilities, () => active);
   const methods = new Set(
     Reflect.ownKeys(original).filter(

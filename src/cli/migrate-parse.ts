@@ -1,18 +1,20 @@
 import { parseArgs } from "node:util";
 import { actorIdSchema, tenantIdSchema } from "../contracts/context";
+import type { PostgresSchemaConfig } from "../postgres/schema";
 import type { OrderFinding, Plan } from "./migrate-plan";
 import type { MigrationReport } from "./migrate-report";
 import {
   endpointOf,
   parseDatabaseUrl,
+  parseDbOptions,
   rejectRepeatedOptions,
   SeedUsageError,
 } from "./seed-parse";
 
-const usage = `usage: npm run security:migrate-managed -- --tenant <uuid> [--actor <superuser uuid>] [--report <file>]
-       npm run security:migrate-managed -- --tenant <uuid> --apply --report <new file> [--actor <superuser uuid>]
-       npm run security:migrate-managed -- --rollback <report file> [--tenant <uuid>]
-  environment: JARVIS_ADMIN_URL (the admin database role) and JARVIS_RUNTIME_URL (the restricted jarvis_runtime role;
+const usage = `usage: npm run security:migrate-managed -- --tenant <uuid> [--actor <superuser uuid>] [--report <file>] [--schema <name>] [--runtime-role <name>] [--guc-prefix <name>]
+       npm run security:migrate-managed -- --tenant <uuid> --apply --report <new file> [--actor <superuser uuid>] [--schema <name>] [--runtime-role <name>] [--guc-prefix <name>]
+       npm run security:migrate-managed -- --rollback <report file> [--tenant <uuid>] [--schema <name>] [--runtime-role <name>] [--guc-prefix <name>]
+  environment: FLECS_ADMIN_URL (the admin database role) and FLECS_RUNTIME_URL (the restricted flecs_runtime role;
   not needed by --rollback)`;
 
 /** What the operator asked for. A dry run is the default; only `--apply` and `--rollback` write to the database. */
@@ -24,8 +26,16 @@ export type MigrateOptions =
       actor?: string;
       /** Where to write the report: required to apply, optional for a plan. */
       report?: string;
+      /** Optional PostgreSQL schema, role, and GUC overrides. */
+      db?: PostgresSchemaConfig;
     }>
-  | Readonly<{ mode: "rollback"; report: string; tenant?: string }>;
+  | Readonly<{
+      mode: "rollback";
+      report: string;
+      tenant?: string;
+      /** Optional PostgreSQL schema, role, and GUC overrides. */
+      db?: PostgresSchemaConfig;
+    }>;
 
 /** The database URLs the mode needs; both come from the environment, never from arguments. */
 export type MigrateUrls = Readonly<{ adminUrl: string; runtimeUrl?: string }>;
@@ -61,6 +71,7 @@ function buildMigrateOptions(
   },
   tenant: string | undefined,
   actor: string | undefined,
+  db: PostgresSchemaConfig | undefined,
 ): MigrateOptions {
   if (values.rollback !== undefined) {
     if (
@@ -78,6 +89,7 @@ function buildMigrateOptions(
       mode: "rollback",
       report: values.rollback,
       ...(tenant !== undefined ? { tenant } : {}),
+      ...(db ? { db } : {}),
     };
   }
 
@@ -100,6 +112,7 @@ function buildMigrateOptions(
     tenant,
     ...(actor !== undefined ? { actor } : {}),
     ...(values.report ? { report: values.report } : {}),
+    ...(db ? { db } : {}),
   };
 }
 
@@ -121,6 +134,9 @@ export function parseMigrateArguments(argv: readonly string[]): MigrateOptions {
         report: { type: "string" },
         rollback: { type: "string" },
         apply: { type: "boolean" },
+        schema: { type: "string" },
+        "runtime-role": { type: "string" },
+        "guc-prefix": { type: "string" },
       },
     });
   } catch (error) {
@@ -148,10 +164,12 @@ export function parseMigrateArguments(argv: readonly string[]): MigrateOptions {
     throw new SeedUsageError(`--actor must be a UUID\n${usage}`);
   }
 
+  const db = parseDbOptions(values, usage);
   return buildMigrateOptions(
     values,
     tenant?.success ? tenant.data.toLowerCase() : undefined,
     actor?.success ? actor.data.toLowerCase() : undefined,
+    db,
   );
 }
 
@@ -162,32 +180,31 @@ export function readMigrateUrls(
   env: NodeJS.ProcessEnv,
   options: MigrateOptions,
 ): MigrateUrls {
-  const adminUrl = env.JARVIS_ADMIN_URL;
-  const runtimeUrl = env.JARVIS_RUNTIME_URL;
+  const adminUrl = env.FLECS_ADMIN_URL;
+  const runtimeUrl = env.FLECS_RUNTIME_URL;
 
   if (!adminUrl) {
     throw new SeedUsageError(
-      "JARVIS_ADMIN_URL is required: the migration runs with the admin database credential and never with the runtime one",
+      "FLECS_ADMIN_URL is required: the migration runs with the admin database credential and never with the runtime one",
     );
   }
 
   if (options.mode === "rollback") {
-    parseDatabaseUrl(adminUrl, "JARVIS_ADMIN_URL must be a database URL");
+    parseDatabaseUrl(adminUrl, "FLECS_ADMIN_URL must be a database URL");
     return { adminUrl };
   }
 
   if (!runtimeUrl) {
-    throw new SeedUsageError("JARVIS_RUNTIME_URL is required");
+    throw new SeedUsageError("FLECS_RUNTIME_URL is required");
   }
 
-  const invalid =
-    "JARVIS_ADMIN_URL and JARVIS_RUNTIME_URL must be database URLs";
+  const invalid = "FLECS_ADMIN_URL and FLECS_RUNTIME_URL must be database URLs";
   const admin = parseDatabaseUrl(adminUrl, invalid);
   const runtime = parseDatabaseUrl(runtimeUrl, invalid);
 
   if (endpointOf(admin) === endpointOf(runtime)) {
     throw new SeedUsageError(
-      "JARVIS_ADMIN_URL names the same role and database as JARVIS_RUNTIME_URL: the admin credential is required",
+      "FLECS_ADMIN_URL names the same role and database as FLECS_RUNTIME_URL: the admin credential is required",
     );
   }
 

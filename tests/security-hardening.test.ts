@@ -123,9 +123,7 @@ void test("createSubject refuses an archived Subject with access or attribute re
       const subject = await tx.entity(securitySubjectPath(actor));
       await subject.add(world.definitions.subject);
       await subject.set(world.definitions.state, "active");
-      const permission = await tx.lookup(
-        securityPermissionPath("invoice.read"),
-      );
+      const permission = await tx.lookup(securityPermissionPath("docs.read"));
       const role = await tx.entityById(world.id("reader") as never);
 
       if (kind === "receives") {
@@ -167,16 +165,16 @@ void test("allowsPermissionWrite requires a non-empty ceiling and valid in-ceili
   });
   const ids = await world.inspect("root", async (tx) => {
     const narrow = await tx.entityById(world.id("narrow") as never);
-    const readPerm = await tx.lookup(securityPermissionPath("invoice.read"));
+    const readPerm = await tx.lookup(securityPermissionPath("docs.read"));
     assert.ok(readPerm);
     await narrow.add(world.definitions.delegates, readPerm);
 
     const permContainer = await tx.lookup("Security::Permission");
     const bogus = await tx.entity("Other::bogus.action");
-    const above = await tx.entity("Other::invoice.void");
+    const above = await tx.entity("Other::docs.archive");
     const boot = await tx.entity("Other::security.bootstrap");
     const unnamed = await tx.entity();
-    const okPerm = await tx.entity("Other::invoice.read");
+    const okPerm = await tx.entity("Other::docs.read");
     return {
       permContainer: permContainer?.id ?? "",
       bogus: bogus.id,
@@ -354,7 +352,7 @@ void test("archived security entities are denied by commands and guards", async 
   await assert.rejects(
     world.security.roles.trySave(
       root,
-      { roleId: archivedRole, version: 0, actions: ["invoice.read"] },
+      { roleId: archivedRole, version: 0, actions: ["docs.read"] },
       key(),
     ),
     refused("not_found"),
@@ -362,7 +360,7 @@ void test("archived security entities are denied by commands and guards", async 
 
   await world.inspect("root", async (tx) => {
     const read = createReadSession(tx);
-    const readPerm = await tx.lookup(securityPermissionPath("invoice.read"));
+    const readPerm = await tx.lookup(securityPermissionPath("docs.read"));
     assert.ok(readPerm);
 
     const input = {
@@ -428,8 +426,8 @@ void test("explain redacts hidden cohorts and their rule keys from delegated adm
   const { visibleCohort, hiddenCohort } = await world.inspect(
     "root",
     async (tx) => {
-      const readPerm = await tx.lookup(securityPermissionPath("invoice.read"));
-      const voidPerm = await tx.lookup(securityPermissionPath("invoice.void"));
+      const readPerm = await tx.lookup(securityPermissionPath("docs.read"));
+      const voidPerm = await tx.lookup(securityPermissionPath("docs.archive"));
       assert.ok(readPerm && voidPerm);
 
       const roleA = await tx.entity("Security::Role::roleA");
@@ -490,9 +488,9 @@ void test("explain redacts hidden cohorts and their rule keys from delegated adm
     asViewer.cohorts.map((cohort) => cohort.cohortId),
     [visibleCohort],
   );
-  assert.equal(asViewer.permissions.has("invoice.read"), true);
-  assert.equal(asViewer.permissions.has("invoice.void"), true);
-  assert.deepEqual(asViewer.permissions.get("invoice.void"), []);
+  assert.equal(asViewer.permissions.has("docs.read"), true);
+  assert.equal(asViewer.permissions.has("docs.archive"), true);
+  assert.deepEqual(asViewer.permissions.get("docs.archive"), []);
   assert.equal(viewerWire.includes(hiddenCohort), false);
   assert.equal(viewerWire.includes("SecretRule"), false);
 
@@ -500,7 +498,7 @@ void test("explain redacts hidden cohorts and their rule keys from delegated adm
   const asRoot = await world.security.subjects.tryExplain(root, member.actorId);
   assert.ok(asRoot.cohorts.some((cohort) => cohort.cohortId === hiddenCohort));
   assert.equal(
-    asRoot.permissions.get("invoice.void")?.[0]?.cohortId,
+    asRoot.permissions.get("docs.archive")?.[0]?.cohortId,
     hiddenCohort,
   );
 
@@ -635,7 +633,7 @@ void test("archived security containers fail resolution closed and container res
   );
   await world.security.roles.trySave(
     world.as("root"),
-    { roleId, version: 0, actions: ["invoice.read"] },
+    { roleId, version: 0, actions: ["docs.read"] },
     key(),
   );
   await world.security.assignments.trySave(
@@ -726,21 +724,21 @@ void test("setSuspension returns not_found for missing subjects and saveRole ret
 });
 
 /**
- * Engine, workspace and an Employee with a public and a confidential component, checkpointed on every entry.
- * @returns The engine, the workspace, definitions, tenant and the employee id.
+ * Engine, workspace and a Record with a public and a confidential component, checkpointed on every entry.
+ * @returns The engine, the workspace, definitions, tenant and the record id.
  */
-async function hrWorld() {
+async function recordsWorld() {
   const slice = defineSlice({
-    name: "hr",
+    name: "records",
     definitions: (reg) => ({
-      Employee: reg.tag("Employee"),
+      Record: reg.tag("Record"),
       PublicRole: reg.component("PublicRole", z.string(), {
         description: "Public role title",
         secondUse: "Directory title",
       }),
-      Salary: reg.component("Salary", z.number().nonnegative(), {
-        description: "Confidential annual salary",
-        secondUse: "Payroll compensation",
+      Secret: reg.component("Secret", z.number().nonnegative(), {
+        description: "Confidential secret value",
+        secondUse: "Restricted audit value",
       }),
     }),
     guards: () => [() => true],
@@ -751,22 +749,23 @@ async function hrWorld() {
     modules: [slice],
     snapshots: { mode: "diff-and-checkpoint", checkpointEvery: 1 },
   });
-  const defs = engine.definitions<ReturnType<typeof slice.definitions>>("hr");
+  const defs =
+    engine.definitions<ReturnType<typeof slice.definitions>>("records");
   const actor = randomUUID();
   const tenant = {
     actorId: actor,
     tenantId: randomUUID(),
   } as VerifiedTenantContext;
   const ws = engine.workspace(tenant);
-  const empId = await ws.transaction(async (session) => {
-    const emp = session.create({ name: "Ada" }).add(defs.Employee);
-    emp.set(defs.PublicRole, "Engineer").set(defs.Salary, 220_000);
+  const recordId = await ws.transaction(async (session) => {
+    const rec = session.create({ name: "Ada" }).add(defs.Record);
+    rec.set(defs.PublicRole, "Engineer").set(defs.Secret, 220_000);
 
-    return emp.id;
+    return rec.id;
   });
-  double.resourceGrants.add(tenant, [empId, "employee.read"]);
+  double.resourceGrants.add(tenant, [recordId, "record.read"]);
 
-  return { engine, double, ws, defs, tenant, empId };
+  return { engine, double, ws, defs, tenant, recordId };
 }
 
 /**
@@ -774,11 +773,11 @@ async function hrWorld() {
  * @guards Audit history fails closed on a missing permission grant, so history cannot be read without the resource permission.
  */
 void test("history is empty without the permission grant on the entity", async () => {
-  const { ws, empId } = await hrWorld();
+  const { ws, recordId } = await recordsWorld();
 
   await ws.read(async (session) => {
     assert.deepEqual(
-      await session.history(empId, { permission: "employee.admin" }),
+      await session.history(recordId, { permission: "record.admin" }),
       [],
     );
   });
@@ -789,19 +788,19 @@ void test("history is empty without the permission grant on the entity", async (
  * @guards Field-level history redaction wins over an allow-list: a confidential component never appears in audit output.
  */
 void test("history redacts a confidential component from ops and snapshots even when allowed", async () => {
-  const { ws, defs, empId } = await hrWorld();
+  const { ws, defs, recordId } = await recordsWorld();
 
   await ws.read(async (session) => {
-    const entries = await session.history(empId, {
-      permission: "employee.read",
-      allowedComponents: [defs.PublicRole, defs.Salary],
-      redactComponents: [defs.Salary],
+    const entries = await session.history(recordId, {
+      permission: "record.read",
+      allowedComponents: [defs.PublicRole, defs.Secret],
+      redactComponents: [defs.Secret],
     });
 
     assert.equal(entries.length, 1);
     assert.ok(
       !entries[0]?.ops.some(
-        (op) => "name" in op && op.name === defs.Salary.name,
+        (op) => "name" in op && op.name === defs.Secret.name,
       ),
     );
     assert.ok(
@@ -814,7 +813,7 @@ void test("history redacts a confidential component from ops and snapshots even 
       unknown
     >;
     assert.equal(snapshot.PublicRole, "Engineer");
-    assert.equal("Salary" in snapshot, false);
+    assert.equal("Secret" in snapshot, false);
   });
 });
 
@@ -823,7 +822,7 @@ void test("history redacts a confidential component from ops and snapshots even 
  * @guards The Transaction-level history restrictions (component and row) are enforced on history(), not only the Session options.
  */
 void test("transaction history restrictions hide a component and a hidden entity", async () => {
-  const { engine, double, defs, tenant, empId } = await hrWorld();
+  const { engine, double, defs, tenant, recordId } = await recordsWorld();
   const direct = createEcs({
     registry: engine.registry,
     storage: double,
@@ -834,8 +833,8 @@ void test("transaction history restrictions hide a component and a hidden entity
   await direct.transaction(tenant, async (tx) => {
     const rawTx = unwrapCapability(tx);
     assert.ok(rawTx);
-    rawTx.restrictHistoryComponents((_id, name) => name !== defs.Salary.name);
-    const entries = await tx.history(empId);
+    rawTx.restrictHistoryComponents((_id, name) => name !== defs.Secret.name);
+    const entries = await tx.history(recordId);
 
     const components = entries[0]?.snapshot?.components as
       | Record<string, unknown>
@@ -844,15 +843,15 @@ void test("transaction history restrictions hide a component and a hidden entity
     assert.equal(entries.length, 1);
     assert.ok(components, "the entry carries a snapshot to filter");
     assert.equal(components.PublicRole, "Engineer");
-    assert.equal("Salary" in components, false);
+    assert.equal("Secret" in components, false);
   });
 
   await direct.transaction(tenant, async (tx) => {
     const rawTx = unwrapCapability(tx);
     assert.ok(rawTx);
-    rawTx.restrictRows(async (id) => id !== empId);
+    rawTx.restrictRows(async (id) => id !== recordId);
 
-    assert.deepEqual(await tx.history(empId), []);
+    assert.deepEqual(await tx.history(recordId), []);
   });
 });
 
@@ -950,7 +949,7 @@ void test("Superuser can remove an undeclared legacy action from a role while de
   await world.security.delegations.trySave(
     root,
     delegated.actorId,
-    { version: 0, actions: ["invoice.read"] },
+    { version: 0, actions: ["docs.read"] },
     key(),
   );
 
@@ -972,22 +971,22 @@ void test("Superuser can remove an undeclared legacy action from a role while de
   // Plant Grants edges directly in storage.
   const roleRow = world.storage.data.get(world.tenant)?.get(reader);
   assert.ok(roleRow);
-  const invoicePermId = await world.inspect("root", async (tx) => {
-    const p = await tx.lookup(securityPermissionPath("invoice.read"));
+  const docsPermId = await world.inspect("root", async (tx) => {
+    const p = await tx.lookup(securityPermissionPath("docs.read"));
     assert.ok(p);
     return p.id;
   });
   const grantsSet =
     roleRow.edges.get(world.definitions.grants.name) ?? new Set<string>();
-  grantsSet.add(invoicePermId);
+  grantsSet.add(docsPermId);
   grantsSet.add(legacyPermId);
   roleRow.edges.set(world.definitions.grants.name, grantsSet);
 
-  // Delegated admin with ceiling ["invoice.read"] cannot remove undeclared "legacy.removed".
+  // Delegated admin with ceiling ["docs.read"] cannot remove undeclared "legacy.removed".
   await assert.rejects(
     world.security.roles.trySave(
       delegated,
-      { roleId: reader, version: 0, actions: ["invoice.read"] },
+      { roleId: reader, version: 0, actions: ["docs.read"] },
       key(),
     ),
     refused("forbidden"),
@@ -1000,7 +999,7 @@ void test("Superuser can remove an undeclared legacy action from a role while de
       {
         roleId: reader,
         version: 0,
-        actions: ["invoice.read", "legacy.added"],
+        actions: ["docs.read", "legacy.added"],
       },
       key(),
     ),
@@ -1032,7 +1031,7 @@ void test("Superuser can remove an undeclared legacy action from a role while de
   // Superuser CAN remove the undeclared legacy action.
   await world.security.roles.trySave(
     root,
-    { roleId: reader, version: 0, actions: ["invoice.read"] },
+    { roleId: reader, version: 0, actions: ["docs.read"] },
     key(),
   );
 

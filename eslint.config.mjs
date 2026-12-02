@@ -149,60 +149,10 @@ export default tseslint.config(
     },
   },
   {
-    files: ["src/ecs/**/*.ts", "src/postgres/**/*.ts"],
-    rules: {
-      "no-restricted-syntax": [
-        "error",
-        {
-          selector:
-            "TSImportType[source.value=/\\/(invoice(\\/|$)|invoicing(\\/|\\.|$))/]",
-          message: "Neutral infrastructure must not depend on invoice modules.",
-        },
-        {
-          selector:
-            "ImportExpression[source.value=/\\/(invoice(\\/|$)|invoicing(\\/|\\.|$))/]",
-          message: "Neutral infrastructure must not depend on invoice modules.",
-        },
-        {
-          selector:
-            "CallExpression[callee.name='require'][arguments.0.value=/\\/(invoice(\\/|$)|invoicing(\\/|\\.|$))/]",
-          message: "Neutral infrastructure must not depend on invoice modules.",
-        },
-      ],
-      "no-restricted-imports": [
-        "error",
-        {
-          patterns: [
-            "**/invoice",
-            "**/invoice/**",
-            "**/invoicing/**",
-            "**/contracts/invoicing",
-            "**/contracts/invoicing.*",
-          ],
-        },
-      ],
-    },
-  },
-  {
     files: ["src/postgres/canonical.ts"],
     rules: {
       "no-restricted-syntax": [
         "error",
-        {
-          selector:
-            "TSImportType[source.value=/\\/(invoice(\\/|$)|invoicing(\\/|\\.|$))/]",
-          message: "Neutral infrastructure must not depend on invoice modules.",
-        },
-        {
-          selector:
-            "ImportExpression[source.value=/\\/(invoice(\\/|$)|invoicing(\\/|\\.|$))/]",
-          message: "Neutral infrastructure must not depend on invoice modules.",
-        },
-        {
-          selector:
-            "CallExpression[callee.name='require'][arguments.0.value=/\\/(invoice(\\/|$)|invoicing(\\/|\\.|$))/]",
-          message: "Neutral infrastructure must not depend on invoice modules.",
-        },
         {
           selector: "CallExpression[callee.property.name='localeCompare']",
           message: "Receipt hashing must not depend on locale.",

@@ -25,8 +25,8 @@ const actor = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const other = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const request: SeedOptions = { tenant, actor, name: "Owner", recover: false };
 const capability = ["security.bootstrap"];
-const adminUrl = "postgres://postgres:secret@db.example:5432/jarvis";
-const runtimeUrl = "postgres://jarvis_runtime:secret@db.example:5432/jarvis";
+const adminUrl = "postgres://postgres:secret@db.example:5432/flecs";
+const runtimeUrl = "postgres://flecs_runtime:secret@db.example:5432/flecs";
 
 const usage = (pattern: RegExp) => (error: unknown) =>
   error instanceof SeedUsageError && pattern.test(error.message);
@@ -67,31 +67,56 @@ void test("the command line refuses --force, unknown options, malformed ids and 
     () => parseSeedArguments([...good, "--security-only"]),
     usage(/not implemented/),
   );
+  assert.throws(
+    () => parseSeedArguments([...good, "--schema", "Bad-Schema"]),
+    SeedUsageError,
+  );
+  assert.deepEqual(
+    parseSeedArguments([
+      ...good,
+      "--schema",
+      "acme",
+      "--runtime-role",
+      "acme_runtime",
+      "--guc-prefix",
+      "acme",
+    ]),
+    {
+      tenant,
+      actor,
+      name: "Superuser",
+      recover: false,
+      db: {
+        schema: "acme",
+        runtimeRole: "acme_runtime",
+        gucPrefix: "acme",
+      },
+    },
+  );
 });
 
 /**
- * @intent The environment is checked before a connection is made: no admin URL is a usage error that names JARVIS_ADMIN_URL even when the runtime URL is set, a missing runtime URL and non-URL values are usage errors, and the runtime URL passed as the admin URL, with any password or query string, is refused.
+ * @intent The environment is checked before a connection is made: no admin URL is a usage error that names FLECS_ADMIN_URL even when the runtime URL is set, a missing runtime URL and non-URL values are usage errors, and the runtime URL passed as the admin URL, with any password or query string, is refused.
  * @guards D-2 (spec 5.4): the admin credential is required and never inferred from the runtime one; a seed run as the runtime role could not write memberships and one that ran ECS work as the admin role would hold owner privilege inside ECS.
  */
 void test("the seed refuses a missing admin URL and the runtime URL given as the admin URL", () => {
   assert.throws(
-    () => readSeedUrls({ JARVIS_RUNTIME_URL: runtimeUrl }),
-    usage(/JARVIS_ADMIN_URL is required/),
+    () => readSeedUrls({ FLECS_RUNTIME_URL: runtimeUrl }),
+    usage(/FLECS_ADMIN_URL is required/),
   );
   assert.throws(
-    () =>
-      readSeedUrls({ JARVIS_ADMIN_URL: "", JARVIS_RUNTIME_URL: runtimeUrl }),
-    usage(/JARVIS_ADMIN_URL is required/),
+    () => readSeedUrls({ FLECS_ADMIN_URL: "", FLECS_RUNTIME_URL: runtimeUrl }),
+    usage(/FLECS_ADMIN_URL is required/),
   );
   assert.throws(
-    () => readSeedUrls({ JARVIS_ADMIN_URL: adminUrl }),
-    usage(/JARVIS_RUNTIME_URL is required/),
+    () => readSeedUrls({ FLECS_ADMIN_URL: adminUrl }),
+    usage(/FLECS_RUNTIME_URL is required/),
   );
   assert.throws(
     () =>
       readSeedUrls({
-        JARVIS_ADMIN_URL: "not a url",
-        JARVIS_RUNTIME_URL: runtimeUrl,
+        FLECS_ADMIN_URL: "not a url",
+        FLECS_RUNTIME_URL: runtimeUrl,
       }),
     usage(/must be database URLs/),
   );
@@ -99,13 +124,13 @@ void test("the seed refuses a missing admin URL and the runtime URL given as the
   for (const given of [
     runtimeUrl,
     `${runtimeUrl}?application_name=seed`,
-    "postgres://jarvis_runtime:another@db.example:5432/jarvis",
+    "postgres://flecs_runtime:another@db.example:5432/flecs",
   ]) {
     assert.throws(
       () =>
         readSeedUrls({
-          JARVIS_ADMIN_URL: given,
-          JARVIS_RUNTIME_URL: runtimeUrl,
+          FLECS_ADMIN_URL: given,
+          FLECS_RUNTIME_URL: runtimeUrl,
         }),
       usage(/same role and database/),
       given,
@@ -114,8 +139,8 @@ void test("the seed refuses a missing admin URL and the runtime URL given as the
 
   assert.deepEqual(
     readSeedUrls({
-      JARVIS_ADMIN_URL: adminUrl,
-      JARVIS_RUNTIME_URL: runtimeUrl,
+      FLECS_ADMIN_URL: adminUrl,
+      FLECS_RUNTIME_URL: runtimeUrl,
     }),
     { adminUrl, runtimeUrl },
   );
@@ -135,9 +160,9 @@ const facts = (
 void test("the decision table refuses an actor whose membership holds other permissions", () => {
   for (const held of [
     ["security.managed"],
-    ["invoice.create"],
-    ["security.bootstrap", "invoice.create"],
-    ["invoice.create", "security.bootstrap"],
+    ["docs.write"],
+    ["security.bootstrap", "docs.write"],
+    ["docs.write", "security.bootstrap"],
   ]) {
     const plan = decideSeed(facts([], held), request);
     assert.equal(plan.action, "refuse", held.join());
@@ -195,7 +220,7 @@ void test("the decision table covers every row of the seed state machine", () =>
     facts([other], undefined),
     facts([other], capability),
     facts([other, actor], capability),
-    facts([actor], ["security.bootstrap", "invoice.create"]),
+    facts([actor], ["security.bootstrap", "docs.write"]),
   ]) {
     assert.deepEqual(decideSeed(settled, request), { action: "noop" });
   }
@@ -304,7 +329,7 @@ void test("no other command can use the bootstrap clause", async () => {
       });
       subject.add(defs.subject);
       const permission = await session.create({
-        path: "Security::Permission::invoice.read",
+        path: "Security::Permission::docs.read",
       });
       subject.add(defs.holds, permission);
       return subject.id;
@@ -315,7 +340,7 @@ void test("no other command can use the bootstrap clause", async () => {
       });
       subject.add(defs.subject);
       const permission = await session.create({
-        path: "Security::Permission::invoice.read",
+        path: "Security::Permission::docs.read",
       });
       subject.add(defs.delegates, permission);
       return subject.id;

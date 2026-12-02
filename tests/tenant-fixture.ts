@@ -24,13 +24,13 @@ export async function seedTenant(
   const tenant = options.tenant ?? randomUUID();
   const actor = options.actor ?? randomUUID();
   await admin.query(
-    "INSERT INTO jarvis.memberships (tenant_id, actor_id, permissions) VALUES ($1,$2,$3)",
+    "INSERT INTO flecs.memberships (tenant_id, actor_id, permissions) VALUES ($1,$2,$3)",
     [tenant, actor, [...(options.permissions ?? [])]],
   );
 
   for (const feature of options.features ?? []) {
     await admin.query(
-      "INSERT INTO jarvis.features (tenant_id, name, enabled) VALUES ($1,$2,true)",
+      "INSERT INTO flecs.features (tenant_id, name, enabled) VALUES ($1,$2,true)",
       [tenant, feature],
     );
   }

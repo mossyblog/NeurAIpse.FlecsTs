@@ -12,7 +12,7 @@ export const versionApprovedComponent: ApprovedComponent = Object.freeze({
   description: "Revision number for an optimistic update",
   contexts: Object.freeze([
     "Access policy configuration",
-    "Employee profile edit",
+    "Document revision edit",
   ] as const),
 });
 

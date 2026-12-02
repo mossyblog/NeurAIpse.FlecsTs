@@ -233,10 +233,10 @@ void test("Postgres scoped storage offers membershipAdmin only to a provisioning
 });
 
 /**
- * @intent The Postgres capability maps the two refusal SQLSTATEs to forbidden and lets every other database error through unchanged, so a genuine privilege or row-level-security failure is never mistaken for an ordinary refusal.
+ * @intent The Postgres capability maps the three refusal SQLSTATEs to forbidden and lets every other database error through unchanged, so a genuine privilege or row-level-security failure is never mistaken for an ordinary refusal.
  * @guards A broken grant (42501 permission denied) must stay loud: a mapping broad enough to swallow it would hide a provisioner that lost its privileges.
  */
-void test("only the two refusal SQLSTATEs become forbidden", async () => {
+void test("only the three refusal SQLSTATEs become forbidden", async () => {
   const failing = (code: string) =>
     membershipAdmin({
       async query() {
@@ -244,10 +244,30 @@ void test("only the two refusal SQLSTATEs become forbidden", async () => {
       },
     } as unknown as PoolClient);
 
-  for (const code of ["JS001", "JS002"]) {
+  for (const code of ["FS001", "FS002", "FS003"]) {
     await assertForbidden(failing(code).add(randomUUID()), code);
     await assertForbidden(failing(code).remove(randomUUID()), code);
   }
+
+  const customFailing = (code: string) =>
+    membershipAdmin(
+      {
+        async query() {
+          throw Object.assign(new Error("database"), { code });
+        },
+      } as unknown as PoolClient,
+      { refusalSqlStates: ["AC001", "AC002", "AC003"] },
+    );
+  await assertForbidden(customFailing("AC001").add(randomUUID()), "AC001");
+  await assertForbidden(customFailing("AC002").remove(randomUUID()), "AC002");
+  await assertForbidden(customFailing("AC003").remove(randomUUID()), "AC003");
+  await assert.rejects(
+    customFailing("FS001").add(randomUUID()),
+    (error: unknown) =>
+      error instanceof Error &&
+      !(error instanceof AccessError) &&
+      (error as { code?: unknown }).code === "FS001",
+  );
 
   for (const code of ["42501", "42883", "23505"]) {
     await assert.rejects(
@@ -261,7 +281,7 @@ void test("only the two refusal SQLSTATEs become forbidden", async () => {
   }
 
   await assert.rejects(
-    failing("JS001").add("not-a-uuid"),
+    failing("FS001").add("not-a-uuid"),
     (error: unknown) =>
       error instanceof Error && !(error instanceof AccessError),
   );

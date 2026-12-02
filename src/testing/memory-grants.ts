@@ -59,7 +59,7 @@ function holdsSuperuserAssignment(value: unknown): boolean {
 
 /**
  * The Superuser predicate over the Double's own rows, written independently of the SQL in
- * `20261122010000_security_membership_provisioning.sql` and pinned against it by a shared scenario:
+ * `001_flecs_core.sql` and pinned against it by a shared scenario:
  * the live Subjects at `Security::Subject::<actor>` whose State is "active" and that Receive the
  * `Role`+`System` entity at `Security::Role::superuser` through an enabled, manual, permanent
  * assignment (no stored value is the default).

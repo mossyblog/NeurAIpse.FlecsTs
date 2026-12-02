@@ -8,6 +8,10 @@ import {
   type VerifyIdentity,
 } from "../postgres";
 import {
+  resolvePostgresSchema,
+  type PostgresSchemaConfig,
+} from "../postgres/schema";
+import {
   securitySlice,
   securityVocabulary,
   type SecurityFeature,
@@ -45,15 +49,21 @@ import type {
 export type SecurityEngineBuilder = (
   pool: Pool,
   verifyIdentity: VerifyIdentity,
+  db?: PostgresSchemaConfig,
 ) => EcsEngine;
 
 /** Default FlecsTs engine composition containing only the standalone security RBAC slice. */
 export const defaultSecurityEngine: SecurityEngineBuilder = (
   pool,
   verifyIdentity,
+  db,
 ) =>
   createEcsEngine({
-    storage: postgresAdapter(pool, verifyIdentity),
+    storage: postgresAdapter({
+      pool,
+      verifyIdentity,
+      ...(db ? { db } : {}),
+    }),
     vocabulary: securityVocabulary,
     modules: [securitySlice],
   }).seal();
@@ -66,6 +76,7 @@ export function buildSeedEngine(
   pool: Pool,
   actor: string,
   buildEngine: SecurityEngineBuilder = defaultSecurityEngine,
+  db?: PostgresSchemaConfig,
 ): Readonly<{
   security: SecurityFeature;
   authenticate(
@@ -74,8 +85,10 @@ export function buildSeedEngine(
   ): Promise<VerifiedTenantContext>;
 }> {
   const secret = randomBytes(32).toString("hex");
-  const engine = buildEngine(pool, async (credential) =>
-    credential === secret ? actor : null,
+  const engine = buildEngine(
+    pool,
+    async (credential) => (credential === secret ? actor : null),
+    db,
   );
   const security = engine.slice<SecurityFeature>("security");
 
@@ -96,7 +109,7 @@ async function runBootstrap(
   changes: string[],
   buildEngine: SecurityEngineBuilder,
 ): Promise<void> {
-  const seed = buildSeedEngine(pool, options.actor, buildEngine);
+  const seed = buildSeedEngine(pool, options.actor, buildEngine, options.db);
   const context = await seed.authenticate(options.tenant);
   await seed.security.bootstrap.tryGenerateSeed(
     context,
@@ -105,6 +118,20 @@ async function runBootstrap(
   );
   changes.push(
     `created the Superuser Subject of ${options.actor} (command security.bootstrap)`,
+  );
+}
+
+async function openSeedRuntime(
+  runtimeUrl: string,
+  db?: PostgresSchemaConfig,
+): Promise<Pool> {
+  const resolved = resolvePostgresSchema(db);
+  return openRuntimePool(runtimeUrl, db ? { db } : undefined).catch(
+    (error: unknown) => {
+      throw new SeedRefusal(
+        `FLECS_RUNTIME_URL must be the restricted ${resolved.runtimeRole} role: ${error instanceof Error ? error.message : "refused"}`,
+      );
+    },
   );
 }
 
@@ -120,14 +147,15 @@ export async function seedSecurity(
   urls: SeedUrls,
   buildEngine: SecurityEngineBuilder = defaultSecurityEngine,
 ): Promise<SeedReport> {
+  resolvePostgresSchema(options.db);
   const changes: string[] = [];
   const warnings: string[] = [];
   const admin = await connectAdmin(urls.adminUrl);
   let runtime: Pool | undefined;
 
   try {
-    await requireAdminRole(admin);
-    await lockTenant(admin, options.tenant);
+    await requireAdminRole(admin, options.db);
+    await lockTenant(admin, options.tenant, options.db);
     const facts = await readSeedFacts(admin, options);
     const plan = decideSeed(facts, options);
 
@@ -142,7 +170,11 @@ export async function seedSecurity(
         );
       }
 
-      const ready = await countProtectedContainers(admin, options.tenant);
+      const ready = await countProtectedContainers(
+        admin,
+        options.tenant,
+        options.db,
+      );
 
       if (ready < 4) {
         warnings.push(containerHint(ready));
@@ -160,11 +192,7 @@ export async function seedSecurity(
       throw new SeedRefusal(disabledFeatureMessage);
     }
 
-    runtime = await openRuntimePool(urls.runtimeUrl).catch((error: unknown) => {
-      throw new SeedRefusal(
-        `JARVIS_RUNTIME_URL must be the restricted jarvis_runtime role: ${error instanceof Error ? error.message : "refused"}`,
-      );
-    });
+    runtime = await openSeedRuntime(urls.runtimeUrl, options.db);
     await ensureFeature(admin, options, changes);
     await grantCapability(admin, options, changes);
 
@@ -208,9 +236,14 @@ export async function runSeedCli(
   env: NodeJS.ProcessEnv,
   out: SeedOutput,
   buildEngine: SecurityEngineBuilder = defaultSecurityEngine,
+  db?: PostgresSchemaConfig,
 ): Promise<number> {
   try {
-    const options = parseSeedArguments(argv);
+    const parsed = parseSeedArguments(argv);
+    const mergedDb = db || parsed.db ? { ...db, ...parsed.db } : undefined;
+    const options: SeedOptions = mergedDb
+      ? { ...parsed, db: mergedDb }
+      : parsed;
     const urls = readSeedUrls(env);
     const report = await seedSecurity(options, urls, buildEngine);
 

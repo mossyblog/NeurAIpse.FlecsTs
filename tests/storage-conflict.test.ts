@@ -281,7 +281,7 @@ void test("receipt replay handles empty rows as a transient race and preserves n
   const seenPayloads: unknown[] = [];
   const nullPayloadClient = {
     async query(sql: string) {
-      if (sql.includes("INSERT INTO jarvis.receipts")) {
+      if (sql.includes("INSERT INTO flecs.receipts")) {
         return { rowCount: 0, rows: [] };
       }
 

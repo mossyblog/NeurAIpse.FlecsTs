@@ -27,12 +27,12 @@ import { recordStatements, type Statement } from "./postgres-provenance";
 import { recordFacts } from "./security-facts";
 import { seedTenant, waitForSessions } from "./tenant-fixture";
 
-const runtimeUrl = process.env.JARVIS_RUNTIME_URL;
-const adminUrl = process.env.JARVIS_ADMIN_URL;
+const runtimeUrl = process.env.FLECS_RUNTIME_URL;
+const adminUrl = process.env.FLECS_ADMIN_URL;
 
 if (!runtimeUrl || !adminUrl) {
   throw new Error(
-    "JARVIS_RUNTIME_URL and JARVIS_ADMIN_URL are required; integration tests never skip",
+    "FLECS_RUNTIME_URL and FLECS_ADMIN_URL are required; integration tests never skip",
   );
 }
 
@@ -107,7 +107,7 @@ function bulkTenant(): Promise<Bulk> {
     });
     const sparseActor = randomUUID();
     await admin.query(
-      "INSERT INTO jarvis.memberships (tenant_id, actor_id, permissions) VALUES ($1,$2,ARRAY['bulk.read'])",
+      "INSERT INTO flecs.memberships (tenant_id, actor_id, permissions) VALUES ($1,$2,ARRAY['bulk.read'])",
       [tenant, sparseActor],
     );
     const hub = randomUUID();
@@ -121,50 +121,50 @@ function bulkTenant(): Promise<Bulk> {
       index >= 1 && index <= 50 ? hub : null,
     );
     await admin.query(
-      `INSERT INTO jarvis.entities (tenant_id, id, parent_id)
+      `INSERT INTO flecs.entities (tenant_id, id, parent_id)
        SELECT $1, u.id, u.parent_id
        FROM unnest($2::uuid[], $3::uuid[]) AS u(id, parent_id)`,
       [tenant, entityIds, parentIds],
     );
     await admin.query(
-      `INSERT INTO jarvis.tags (tenant_id, entity_id, name)
+      `INSERT INTO flecs.tags (tenant_id, entity_id, name)
        SELECT $1, u.id, 'Bulk' FROM unnest($2::uuid[]) AS u(id)`,
       [tenant, entityIds],
     );
     await admin.query(
-      `INSERT INTO jarvis.tags (tenant_id, entity_id, name)
+      `INSERT INTO flecs.tags (tenant_id, entity_id, name)
        SELECT $1, u.id, 'Rare' FROM unnest($2::uuid[]) AS u(id)`,
       [tenant, entityIds.slice(1, 6)],
     );
     await admin.query(
-      `INSERT INTO jarvis.components (tenant_id, entity_id, name, value)
+      `INSERT INTO flecs.components (tenant_id, entity_id, name, value)
        SELECT $1, u.id, 'Score', to_jsonb(u.ord)
        FROM unnest($2::uuid[]) WITH ORDINALITY AS u(id, ord)`,
       [tenant, entityIds.slice(1, 16)],
     );
     await admin.query(
-      `INSERT INTO jarvis.components (tenant_id, entity_id, name, value)
+      `INSERT INTO flecs.components (tenant_id, entity_id, name, value)
        SELECT $1, u.id, 'Noise', to_jsonb(u.ord)
        FROM unnest($2::uuid[]) WITH ORDINALITY AS u(id, ord)`,
       [tenant, entityIds.slice(100, 1100)],
     );
     await admin.query(
-      `INSERT INTO jarvis.edges (tenant_id, source, relationship, target)
+      `INSERT INTO flecs.edges (tenant_id, source, relationship, target)
        SELECT $1, u.id, 'Linked', $3 FROM unnest($2::uuid[]) AS u(id)`,
       [tenant, entityIds.slice(100, 108), hub],
     );
     await admin.query(
-      `INSERT INTO jarvis.resource_grants (tenant_id, actor_id, resource_id, permission)
+      `INSERT INTO flecs.resource_grants (tenant_id, actor_id, resource_id, permission)
        SELECT $1, $2, u.id, 'bulk.read' FROM unnest($3::uuid[]) AS u(id)`,
       [tenant, actor, entityIds.slice(200, 210)],
     );
     await admin.query(
-      `INSERT INTO jarvis.resource_grants (tenant_id, actor_id, resource_id, permission)
+      `INSERT INTO flecs.resource_grants (tenant_id, actor_id, resource_id, permission)
        VALUES ($1, $2, $3, 'bulk.read')`,
       [tenant, sparseActor, entityIds[200]],
     );
     await admin.query(
-      "ANALYZE jarvis.entities, jarvis.tags, jarvis.components, jarvis.edges, jarvis.pair_values, jarvis.resource_grants",
+      "ANALYZE flecs.entities, flecs.tags, flecs.components, flecs.edges, flecs.pair_values, flecs.resource_grants",
     );
 
     return { tenant, actor, sparseActor, hub };
@@ -311,7 +311,7 @@ function assertIndexedPlans(plans: PlanNode[][], label: string) {
   assert.equal(
     seq.length,
     0,
-    `${label} sequentially scanned jarvis.entities: ${JSON.stringify(nodes)}`,
+    `${label} sequentially scanned flecs.entities: ${JSON.stringify(nodes)}`,
   );
   assert.ok(
     nodes.some((node) => (node["Node Type"] ?? "").includes("Index")),
@@ -322,7 +322,7 @@ function assertIndexedPlans(plans: PlanNode[][], label: string) {
 for (const item of bulkCases) {
   /**
    * @intent On a 10k-entity tenant, running this query shape returns exactly
-   * the expected entities and none of the SELECTs it sends scans jarvis.entities
+   * the expected entities and none of the SELECTs it sends scans flecs.entities
    * sequentially; at least one reads through an index.
    * @guards Selective tags, components, relationships, ChildOf pairs and grant
    * pushdown must use the inverted indexes, not a tenant-wide scan (perf audit);
@@ -445,7 +445,7 @@ async function statementTenant(roles: number) {
     return subject.id;
   });
   await admin.query(
-    `INSERT INTO jarvis.resource_grants (tenant_id, actor_id, resource_id, permission)
+    `INSERT INTO flecs.resource_grants (tenant_id, actor_id, resource_id, permission)
      VALUES ($1,$2,$3,'security.preview')`,
     [tenant, actor, subjectId],
   );
@@ -597,7 +597,7 @@ async function raceTenant(): Promise<Race> {
     return role.id;
   });
   await admin.query(
-    `INSERT INTO jarvis.resource_grants (tenant_id, actor_id, resource_id, permission)
+    `INSERT INTO flecs.resource_grants (tenant_id, actor_id, resource_id, permission)
      VALUES ($1::uuid, $2::uuid, $3::uuid, 'security.configure')`,
     [tenant, actor, roleId],
   );
@@ -635,7 +635,7 @@ async function raceBehindLock<T>(
   try {
     await blocker.query("BEGIN");
     await blocker.query(
-      "SELECT id FROM jarvis.entities WHERE tenant_id=$1 AND id=$2 FOR NO KEY UPDATE",
+      "SELECT id FROM flecs.entities WHERE tenant_id=$1 AND id=$2 FOR NO KEY UPDATE",
       [f.tenant, entityId],
     );
     const running = Promise.allSettled(start());
@@ -692,7 +692,7 @@ void test("six concurrent creates of one scoped name converge on the committed e
   try {
     await blocker.query("BEGIN");
     await blocker.query(
-      "INSERT INTO jarvis.entities (tenant_id, id, name) VALUES ($1,$2,$3)",
+      "INSERT INTO flecs.entities (tenant_id, id, name) VALUES ($1,$2,$3)",
       [f.tenant, winner, name],
     );
     const racers = Promise.all(
@@ -729,11 +729,11 @@ void test("racing publishes to a new view keep positions contiguous and previous
   try {
     await blocker.query("BEGIN");
     await blocker.query(
-      "INSERT INTO jarvis.stream_views (tenant_id,view_key,value,position,replay_floor) VALUES ($1,$2,$3::jsonb,1,0)",
+      "INSERT INTO flecs.stream_views (tenant_id,view_key,value,position,replay_floor) VALUES ($1,$2,$3::jsonb,1,0)",
       [f.tenant, view, JSON.stringify({ seq: -1 })],
     );
     await blocker.query(
-      "INSERT INTO jarvis.stream_events (tenant_id,view_key,position,previous,value) VALUES ($1,$2,1,NULL,$3::jsonb)",
+      "INSERT INTO flecs.stream_events (tenant_id,view_key,position,previous,value) VALUES ($1,$2,1,NULL,$3::jsonb)",
       [f.tenant, view, JSON.stringify({ seq: -1 })],
     );
     const racers = Promise.all(
@@ -756,7 +756,7 @@ void test("racing publishes to a new view keep positions contiguous and previous
     previous: unknown;
     value: unknown;
   }>(
-    "SELECT position, previous, value FROM jarvis.stream_events WHERE tenant_id=$1 AND view_key=$2 ORDER BY position",
+    "SELECT position, previous, value FROM flecs.stream_events WHERE tenant_id=$1 AND view_key=$2 ORDER BY position",
     [f.tenant, view],
   );
   assert.equal(rows.rowCount, 7);

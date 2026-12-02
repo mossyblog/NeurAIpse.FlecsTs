@@ -3,6 +3,12 @@ import { canonical } from "./canonical";
 import { executeReceipt } from "./receipts";
 import type { Pool, PoolClient } from "pg";
 import { span } from "../ecs/telemetry";
+import {
+  bindSchemaClient,
+  resolvePostgresSchema,
+  type PostgresSchemaConfig,
+  type ResolvedPostgresSchema,
+} from "./schema";
 import { scopedStorage } from "./storage";
 import type { OperationAccess, PostgresExtensionFactory } from "./storage";
 import { requirePolicy } from "./policy";
@@ -55,13 +61,20 @@ export type VerifyIdentity = (
   options?: AuthenticateOptions,
 ) => Promise<string | Readonly<{ actorId: string; expiresAt: number }> | null>;
 
-function traceQueries(client: PoolClient): PoolClient {
+function traceQueries(
+  client: PoolClient,
+  resolved?: ResolvedPostgresSchema,
+): PoolClient {
+  const targetClient =
+    resolved && !resolved.isDefault
+      ? bindSchemaClient(client, resolved)
+      : client;
   const query = (...args: unknown[]) =>
     span("sql", "postgres query", async () => {
       try {
         return await (Reflect.apply(
-          client.query,
-          client,
+          targetClient.query,
+          targetClient,
           args,
         ) as Promise<unknown>);
       } catch (error) {
@@ -70,9 +83,12 @@ function traceQueries(client: PoolClient): PoolClient {
     });
   return new Proxy(client, {
     get(target, name) {
-      return name === "query"
-        ? query
-        : (Reflect.get(target, name, target) as unknown);
+      if (name === "query") {
+        return query;
+      }
+
+      const value: unknown = Reflect.get(target, name, target);
+      return typeof value === "function" ? value.bind(target) : value;
     },
   });
 }
@@ -92,6 +108,7 @@ type ResolveManagedPolicy = (
 
 export class PostgresAdapter implements StorageAdapter {
   private readonly contexts = new WeakSet<object>();
+  private readonly schema: ResolvedPostgresSchema;
 
   /**
    * Bind the connection pool and trusted identity verifier to this adapter.
@@ -106,7 +123,10 @@ export class PostgresAdapter implements StorageAdapter {
     private readonly extensions?: Readonly<
       Record<string, PostgresExtensionFactory>
     >,
-  ) {}
+    private readonly db?: PostgresSchemaConfig,
+  ) {
+    this.schema = resolvePostgresSchema(db);
+  }
 
   /** Attach a managed policy resolver when composed by `createEcsEngine`. */
   bindManagedPolicy(resolve: ResolveManagedPolicy): void {
@@ -157,12 +177,12 @@ export class PostgresAdapter implements StorageAdapter {
   /**
    * Run with transaction-local RLS identity and recheck membership.
    * @param context - Adapter-issued tenant and actor context.
-   * @param fn - Work to run with the scoped client.
+   * @param fn - Work to run with the scoped client and unwrapped traced extension client.
    * @returns A promise resolving to the work result after commit.
    */
   private async run<T>(
     context: VerifiedTenantContext,
-    fn: (client: PoolClient) => Promise<T>,
+    fn: (client: PoolClient, extensionClient: PoolClient) => Promise<T>,
     options?: RunOptions,
   ): Promise<T> {
     return span("transaction", "postgres transaction", () =>
@@ -172,7 +192,7 @@ export class PostgresAdapter implements StorageAdapter {
 
   private async runTransaction<T>(
     context: VerifiedTenantContext,
-    fn: (client: PoolClient) => Promise<T>,
+    fn: (client: PoolClient, extensionClient: PoolClient) => Promise<T>,
     options?: RunOptions,
   ): Promise<T> {
     if (
@@ -183,20 +203,23 @@ export class PostgresAdapter implements StorageAdapter {
     }
 
     const checkedOut = await this.pool.connect();
-    const client = traceQueries(checkedOut);
+    const traced = traceQueries(checkedOut);
+    const client = this.schema.isDefault
+      ? traced
+      : traceQueries(checkedOut, this.schema);
     const begin = isolationSql[options?.isolation ?? "read_committed"];
     let releaseError: Error | undefined;
 
     try {
       await client.query(begin);
       await client.query(
-        "SELECT set_config('jarvis.tenant_id',$1,true), set_config('jarvis.actor_id',$2,true)",
+        "SELECT set_config('flecs.tenant_id',$1,true), set_config('flecs.actor_id',$2,true)",
         [context.tenantId, context.actorId],
       );
 
       if (!options?.skipMembershipCheck) {
         const member = await client.query(
-          "SELECT 1 FROM jarvis.memberships WHERE tenant_id=$1 AND actor_id=$2",
+          "SELECT 1 FROM flecs.memberships WHERE tenant_id=$1 AND actor_id=$2",
           [context.tenantId, context.actorId],
         );
 
@@ -205,7 +228,7 @@ export class PostgresAdapter implements StorageAdapter {
         }
       }
 
-      const result = await fn(client);
+      const result = await fn(client, traced);
       await client.query("COMMIT");
       return result;
     } catch (e) {
@@ -238,7 +261,7 @@ export class PostgresAdapter implements StorageAdapter {
   ): Promise<T> {
     return this.run(
       context,
-      (c) =>
+      (c, extensionClient) =>
         scopedStorage(
           c,
           context.tenantId,
@@ -247,6 +270,7 @@ export class PostgresAdapter implements StorageAdapter {
             ? this.operationAccess(c, context)
             : undefined,
           this.extensions,
+          extensionClient,
         ),
       { isolation: options?.isolation },
     );
@@ -313,7 +337,7 @@ export class PostgresAdapter implements StorageAdapter {
     const readOnly = options?.readOnly ?? true;
     return this.run(
       context,
-      async (client) => {
+      async (client, extensionClient) => {
         await this.authorize(client, context, permission, feature);
         return scopedStorage(
           client,
@@ -321,6 +345,7 @@ export class PostgresAdapter implements StorageAdapter {
           callback,
           this.operationAccess(client, context),
           this.extensions,
+          extensionClient,
         );
       },
       {
@@ -338,7 +363,7 @@ export class PostgresAdapter implements StorageAdapter {
   ): Promise<R> {
     return this.run(
       context,
-      async (c) => {
+      async (c, extensionClient) => {
         await this.authorize(c, context, options.permission, options.feature);
         const operationAccess = this.operationAccess(c, context);
         const permitted = await scopedStorage(
@@ -347,6 +372,7 @@ export class PostgresAdapter implements StorageAdapter {
           (tx) => options.checkInput(tx),
           operationAccess,
           this.extensions,
+          extensionClient,
         );
 
         if (!permitted) {
@@ -364,6 +390,8 @@ export class PostgresAdapter implements StorageAdapter {
           // Only the execute scope of a command the engine issued for the provisioning slice may provision (spec §5.5).
           options.provisionsMembership === true,
           this.extensions,
+          this.db,
+          extensionClient,
         );
       },
       {

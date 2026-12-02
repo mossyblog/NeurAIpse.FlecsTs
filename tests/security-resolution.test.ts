@@ -31,8 +31,8 @@ const justBefore = new Date(Date.parse(expiry) - 1);
 const justAfter = new Date(Date.parse(expiry) + 1);
 const allow: Grant = { effect: "allow", enabled: true };
 const deny: Grant = { effect: "deny", enabled: true };
-const read = "invoice.read";
-const create = "invoice.create";
+const read = "docs.read";
+const create = "docs.write";
 
 const held = (decision: { permissions: ReadonlyMap<string, unknown> }) => [
   ...decision.permissions.keys(),
@@ -49,7 +49,7 @@ async function mayDo(world: ResolutionWorld, actor: string, action: string) {
 type Parts = Readonly<{ subject: Handle; read: Handle; create: Handle }>;
 type Arrange = (tx: Tx, world: ResolutionWorld, parts: Parts) => Promise<void>;
 
-/** One subject, `invoice.read` and `invoice.create`, built by `arrange`; returns the world, the actor and the entity ids. */
+/** One subject, `docs.read` and `docs.write`, built by `arrange`; returns the world, the actor and the entity ids. */
 async function arranged(
   arrange: Arrange,
   state: "active" | "suspended" = "active",
@@ -157,7 +157,7 @@ void test("a malformed assignment denies every action its role touches", async (
   assert.deepEqual(held(decision), []);
   assert.deepEqual(
     decision.errors,
-    [create, read].map((action) => ({
+    [read, create].map((action) => ({
       code: "malformed_assignment",
       roleId,
       action,
@@ -248,7 +248,7 @@ void test("several active personal entries deny the action", async () => {
 
 /**
  * @intent An assignment that is a choice (pending, or approved), or a manual one the subject opted out of, does not make the subject hold the role; a plain manual assignment, the control, does.
- * @guards Fail closed until the opt-in flow exists (U11, synapse `security_memberships`): the storable `kind`, `choice` and `approval` values must never grant a role the resolver does not yet understand.
+ * @guards Fail closed until the opt-in flow exists (U11, opt-in role memberships): the storable `kind`, `choice` and `approval` values must never grant a role the resolver does not yet understand.
  */
 void test("only a manual, enabled, not opted-out assignment holds a role", async () => {
   const requestedAt = "2029-01-01T00:00:00.000Z";
@@ -298,7 +298,7 @@ void test("only a manual, enabled, not opted-out assignment holds a role", async
 
 /**
  * @intent A role allow whose grant expires, one whose assignment expires and a personal allow that expires each give access one millisecond before the expiry instant, and none at the instant itself or after.
- * @guards Exclusive expiry (D-8, `PermissionSliceTests.cs:633`, millisecond precision here against synapse's microseconds): off by one in the comparison would leave access for the whole expiry millisecond.
+ * @guards Exclusive expiry boundary (D-8, millisecond precision): off by one in the comparison would leave access for the whole expiry millisecond.
  */
 void test("an allow gives no access from its exact expiry instant", async () => {
   for (const kind of ["grant", "assignment", "hold"] as const) {
@@ -393,7 +393,7 @@ void test("deny wins over allow without a personal entry", async () => {
 
 /**
  * @intent With permanent-only, an expiring role allow and an expiring personal allow are dropped but an expiring role deny and a deny reached through an expiring assignment still count; without it all four count until they expire.
- * @guards The last-Superuser count (D-11, `PermissionSliceTests.cs:660`): a temporary deny must not vanish from a permanent-only evaluation, which would create a phantom surviving manager.
+ * @guards The last-Superuser count (D-11): a temporary deny must not vanish from a permanent-only evaluation, which would create a phantom surviving manager.
  */
 void test("permanent-only drops expiring allows and keeps expiring denies", async () => {
   const future = "2999-01-01T00:00:00.000Z";
@@ -716,7 +716,7 @@ void test("legacy data keeps its enforcement and its wire form", async () => {
     };
     const allowed = new Set(golden.permissions.map(([action]) => action));
 
-    for (const action of [read, create, "invoice.void"]) {
+    for (const action of [read, create, "docs.archive"]) {
       assert.equal(
         await mayDo(world, actor, action),
         allowed.has(action),
@@ -772,7 +772,7 @@ void test("the wire form carries effects, denials and errors", async () => {
     [],
   );
   assert.deepEqual((damaged.denied ?? []).map(({ action }) => action).sort(), [
-    create,
     read,
+    create,
   ]);
 });

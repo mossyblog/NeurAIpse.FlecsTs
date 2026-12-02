@@ -741,7 +741,7 @@ void test("view prefixes must be well formed and disjoint", () => {
   const seal = (...slices: EcsSlice<unknown, unknown>[]) =>
     createEcsEngine({ storage: memoryStorage(), modules: slices }).seal();
   assert.throws(
-    () => seal(claiming("one", "invoice") as EcsSlice<unknown, unknown>),
+    () => seal(claiming("one", "docs") as EcsSlice<unknown, unknown>),
     (error: unknown) =>
       error instanceof InvariantError &&
       /invalid view prefix/.test(error.message),
@@ -915,7 +915,7 @@ void test("moving another module's entity under a protected parent still needs t
 
 /**
  * @intent The protection is opt-in and the owner's alone: a parent that carries only a tag nobody marked still takes a child from any slice that grants it, and a slice that marks a tag another slice registered changes nothing for it.
- * @guards D12 (D-66): an automatic rule would make invoicing's guard (which grants only its own edges) refuse every invoice line; marking has to be the owner's declaration, as `shareDefinition` is.
+ * @guards D12 (D-66): an automatic rule would make a container module's guard (which grants only its own edges) refuse every child line; marking has to be the owner's declaration, as `shareDefinition` is.
  */
 void test("an unmarked parent is unchanged and only the registering slice can mark a tag", async () => {
   const unmarked = harness({ extra: [permissiveSlice([])] });

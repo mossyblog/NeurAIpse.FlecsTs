@@ -27,12 +27,12 @@ import { seedTree } from "./security-tree-fixture";
 import type { RawSubject } from "./security-tree-fixture";
 import { seedTenant } from "./tenant-fixture";
 
-const runtimeUrl = process.env.JARVIS_RUNTIME_URL;
-const adminUrl = process.env.JARVIS_ADMIN_URL;
+const runtimeUrl = process.env.FLECS_RUNTIME_URL;
+const adminUrl = process.env.FLECS_ADMIN_URL;
 
 if (!runtimeUrl || !adminUrl) {
   throw new Error(
-    "JARVIS_RUNTIME_URL and JARVIS_ADMIN_URL are required; integration tests never skip",
+    "FLECS_RUNTIME_URL and FLECS_ADMIN_URL are required; integration tests never skip",
   );
 }
 
@@ -44,7 +44,7 @@ after(async () => {
   await admin.end();
 });
 
-const refused = { code: "JS001" } as const;
+const refused = { code: "FS001" } as const;
 
 /** Run `work` as the non-owner runtime role inside one transaction bound to a tenant and an actor; it rolls back unless told to commit. */
 async function asRuntime<T>(
@@ -59,13 +59,13 @@ async function asRuntime<T>(
     await client.query("BEGIN");
 
     if (tenant !== undefined) {
-      await client.query("SELECT set_config('jarvis.tenant_id',$1,true)", [
+      await client.query("SELECT set_config('flecs.tenant_id',$1,true)", [
         tenant,
       ]);
     }
 
     if (actor !== undefined) {
-      await client.query("SELECT set_config('jarvis.actor_id',$1,true)", [
+      await client.query("SELECT set_config('flecs.actor_id',$1,true)", [
         actor,
       ]);
     }
@@ -83,7 +83,7 @@ async function asRuntime<T>(
 
 const call = (client: PoolClient, fn: string, actor: string) =>
   client.query<{ changed: boolean }>(
-    `SELECT jarvis.${fn}($1::uuid) AS changed`,
+    `SELECT flecs.${fn}($1::uuid) AS changed`,
     [actor],
   );
 
@@ -94,16 +94,15 @@ async function members(tenant: string): Promise<Map<string, string[]>> {
   const { rows } = await admin.query<{
     actor_id: string;
     permissions: string[];
-  }>(
-    "SELECT actor_id, permissions FROM jarvis.memberships WHERE tenant_id=$1",
-    [tenant],
-  );
+  }>("SELECT actor_id, permissions FROM flecs.memberships WHERE tenant_id=$1", [
+    tenant,
+  ]);
   return new Map(rows.map((row) => [row.actor_id, row.permissions]));
 }
 
 /**
  * @intent Direct INSERT, UPDATE and DELETE on memberships, features and resource_grants still fail for the runtime role (permission denied), TRUNCATE too, and the runtime role cannot become the provisioner.
- * @guards Defence in depth (D-3): the existing least-privilege matrix is unchanged by the provisioning migration, and the new role is not reachable by SET ROLE or membership from runtime, anon or authenticated.
+ * @guards Defence in depth (D-3): the existing least-privilege matrix is unchanged by the provisioning migration, and the new role is not reachable by SET ROLE or membership from runtime or PUBLIC.
  */
 void test("the runtime role still cannot write policy tables or become the provisioner", async () => {
   const { tenant, actor } = await seedTenant(admin, {
@@ -113,16 +112,16 @@ void test("the runtime role still cannot write policy tables or become the provi
 
   await asRuntime(tenant, actor, async (client) => {
     for (const sql of [
-      "INSERT INTO jarvis.memberships VALUES (current_setting('jarvis.tenant_id')::uuid, gen_random_uuid(), '{}')",
-      "UPDATE jarvis.memberships SET permissions='{}'",
-      "DELETE FROM jarvis.memberships",
-      "INSERT INTO jarvis.features VALUES (current_setting('jarvis.tenant_id')::uuid, 'g', true)",
-      "UPDATE jarvis.features SET enabled=false",
-      "DELETE FROM jarvis.features",
-      "INSERT INTO jarvis.resource_grants VALUES (current_setting('jarvis.tenant_id')::uuid, gen_random_uuid(), gen_random_uuid(), 'p')",
-      "UPDATE jarvis.resource_grants SET permission='q'",
-      "DELETE FROM jarvis.resource_grants",
-      "TRUNCATE jarvis.memberships",
+      "INSERT INTO flecs.memberships VALUES (current_setting('flecs.tenant_id')::uuid, gen_random_uuid(), '{}')",
+      "UPDATE flecs.memberships SET permissions='{}'",
+      "DELETE FROM flecs.memberships",
+      "INSERT INTO flecs.features VALUES (current_setting('flecs.tenant_id')::uuid, 'g', true)",
+      "UPDATE flecs.features SET enabled=false",
+      "DELETE FROM flecs.features",
+      "INSERT INTO flecs.resource_grants VALUES (current_setting('flecs.tenant_id')::uuid, gen_random_uuid(), gen_random_uuid(), 'p')",
+      "UPDATE flecs.resource_grants SET permission='q'",
+      "DELETE FROM flecs.resource_grants",
+      "TRUNCATE flecs.memberships",
     ]) {
       await client.query("SAVEPOINT attempt");
       await assert.rejects(
@@ -134,7 +133,7 @@ void test("the runtime role still cannot write policy tables or become the provi
     }
 
     await assert.rejects(
-      client.query("SET ROLE jarvis_provisioner"),
+      client.query("SET ROLE flecs_provisioner"),
       (error: unknown) => (error as { code?: string }).code === "42501",
     );
   });
@@ -142,7 +141,7 @@ void test("the runtime role still cannot write policy tables or become the provi
   const { rows } = await admin.query<Record<string, boolean | number>>(
     `SELECT r.rolcanlogin, r.rolsuper, r.rolbypassrls, r.rolinherit,
             (SELECT count(*)::int FROM pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid) AS links
-     FROM pg_roles r WHERE r.rolname='jarvis_provisioner'`,
+     FROM pg_roles r WHERE r.rolname='flecs_provisioner'`,
   );
   assert.deepEqual(rows[0], {
     rolcanlogin: false,
@@ -178,7 +177,7 @@ void test("the provisioner's privileges are exactly the reviewed set", async () 
     ["stream_heads", ["SELECT", "INSERT", "UPDATE"]],
   ]);
   const { rows: tables } = await admin.query<{ relname: string }>(
-    "SELECT relname FROM pg_class WHERE relnamespace='jarvis'::regnamespace AND relkind='r' ORDER BY relname",
+    "SELECT relname FROM pg_class WHERE relnamespace='flecs'::regnamespace AND relkind='r' ORDER BY relname",
   );
   assert.ok(tables.length >= 12);
 
@@ -187,8 +186,8 @@ void test("the provisioner's privileges are exactly the reviewed set", async () 
 
     for (const privilege of privileges) {
       const { rows } = await admin.query<{ held: boolean }>(
-        "SELECT has_table_privilege('jarvis_provisioner', $1, $2) AS held",
-        [`jarvis.${relname}`, privilege],
+        "SELECT has_table_privilege('flecs_provisioner', $1, $2) AS held",
+        [`flecs.${relname}`, privilege],
       );
 
       if (rows[0]?.held) {
@@ -203,18 +202,18 @@ void test("the provisioner's privileges are exactly the reviewed set", async () 
     usage: boolean;
     create: boolean;
   }>(
-    "SELECT has_schema_privilege('jarvis_provisioner','jarvis','USAGE') AS usage, has_schema_privilege('jarvis_provisioner','jarvis','CREATE') AS create",
+    "SELECT has_schema_privilege('flecs_provisioner','flecs','USAGE') AS usage, has_schema_privilege('flecs_provisioner','flecs','CREATE') AS create",
   );
   assert.deepEqual(schema[0], { usage: true, create: false });
   const { rows: runtimeWrites } = await admin.query<{ held: boolean }>(
-    `SELECT has_table_privilege('jarvis_runtime', 'jarvis.memberships', p) AS held
+    `SELECT has_table_privilege('flecs_runtime', 'flecs.memberships', p) AS held
      FROM unnest(ARRAY['INSERT','UPDATE','DELETE','TRUNCATE']) AS p`,
   );
   assert.ok(runtimeWrites.every((row) => !row.held));
 });
 
 /**
- * @intent PUBLIC, anon and authenticated cannot execute the three functions: the access list holds only the owner and the reviewed grantees, and a call as anon or authenticated is permission denied before any code runs.
+ * @intent PUBLIC and an unprivileged role cannot execute the three functions: the access list holds only the owner and the reviewed grantees, and a call as an unprivileged role is permission denied before any code runs.
  * @guards The EXECUTE revoke of the migration: the definer functions are the only path that changes a membership, and a default PUBLIC execute would hand it to every role.
  */
 void test("only the reviewed roles can execute the provisioning functions", async () => {
@@ -222,50 +221,56 @@ void test("only the reviewed roles can execute the provisioning functions", asyn
     `SELECT p.proname,
             array(SELECT CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END
                   FROM aclexplode(p.proacl) a ORDER BY 1) AS grantees
-     FROM pg_proc p WHERE p.pronamespace='jarvis'::regnamespace AND p.proname LIKE 'security_%'
+     FROM pg_proc p WHERE p.pronamespace='flecs'::regnamespace AND p.proname LIKE 'security_%'
      ORDER BY p.proname`,
   );
   assert.deepEqual(rows, [
     {
       proname: "security_membership_add",
-      grantees: ["jarvis_provisioner", "jarvis_runtime"],
+      grantees: ["flecs_provisioner", "flecs_runtime"],
     },
     {
       proname: "security_membership_remove",
-      grantees: ["jarvis_provisioner", "jarvis_runtime"],
+      grantees: ["flecs_provisioner", "flecs_runtime"],
     },
     {
       proname: "security_superuser_actors",
-      grantees: ["jarvis_provisioner", "jarvis_runtime", "postgres"],
+      grantees: ["flecs_provisioner", "flecs_runtime", "postgres"],
     },
   ]);
 
+  const probeRole = `flecs_public_probe_${randomUUID().replaceAll("-", "")}`;
   const client = await admin.connect();
 
   try {
-    for (const role of ["anon", "authenticated"]) {
-      for (const sql of [
-        `SELECT jarvis.security_membership_add('${randomUUID()}'::uuid)`,
-        `SELECT jarvis.security_membership_remove('${randomUUID()}'::uuid)`,
-        "SELECT * FROM jarvis.security_superuser_actors()",
-      ]) {
-        await client.query("BEGIN");
-        await client.query(`SET LOCAL ROLE ${role}`);
-        await assert.rejects(
-          client.query(sql),
-          (error: unknown) => (error as { code?: string }).code === "42501",
-          `${role}: ${sql}`,
-        );
-        await client.query("ROLLBACK");
-      }
+    await client.query("BEGIN");
+    await client.query(`CREATE ROLE ${probeRole} NOLOGIN`);
+    await client.query(`GRANT USAGE ON SCHEMA flecs TO ${probeRole}`);
+
+    for (const sql of [
+      `SELECT flecs.security_membership_add('${randomUUID()}'::uuid)`,
+      `SELECT flecs.security_membership_remove('${randomUUID()}'::uuid)`,
+      "SELECT * FROM flecs.security_superuser_actors()",
+    ]) {
+      await client.query("SAVEPOINT call_attempt");
+      await client.query(`SET LOCAL ROLE ${probeRole}`);
+      await assert.rejects(
+        client.query(sql),
+        (error: unknown) => (error as { code?: string }).code === "42501",
+        `${probeRole}: ${sql}`,
+      );
+      await client.query("ROLLBACK TO SAVEPOINT call_attempt");
     }
+
+    await client.query("ROLLBACK");
   } finally {
+    await client.query("ROLLBACK").catch(() => undefined);
     client.release();
   }
 });
 
 /**
- * @intent Each writer refuses unless the caller is an active Superuser read from storage at call time: with no session settings, an unknown caller, a suspended, archived, state-less, expiring, disabled, choice (with and without a choice value), missing or unknown kind, manual-with-choice, malformed-value, unlinked, untagged or wrong-role caller, and an impostor role without its System tag and an archived Superuser role; a refusal raises SQLSTATE JS001 and leaves no row.
+ * @intent Each writer refuses unless the caller is an active Superuser read from storage at call time: with no session settings, an unknown caller, a suspended, archived, state-less, expiring, disabled, choice (with and without a choice value), missing or unknown kind, manual-with-choice, malformed-value, unlinked, untagged or wrong-role caller, and an impostor role without its System tag and an archived Superuser role; a refusal raises SQLSTATE FS001 and leaves no row.
  * @guards The SQL Superuser predicate (D-1, D-23, §5.5) on rows built directly in storage: every way a subject can fall short of Superuser is a refusal, and nothing is written when it does.
  */
 void test("add and remove refuse every caller that is not an active Superuser", async () => {
@@ -339,7 +344,7 @@ void test("add and remove refuse every caller that is not an active Superuser", 
   await seedTree(admin, retiredTenant, [holderOf(retiredHolder)], {
     archiveRole: true,
   });
-  await admin.query("INSERT INTO jarvis.memberships VALUES ($1,$2,'{}')", [
+  await admin.query("INSERT INTO flecs.memberships VALUES ($1,$2,'{}')", [
     tenant,
     victim,
   ]);
@@ -366,13 +371,13 @@ void test("add and remove refuse every caller that is not an active Superuser", 
     await attempt(
       tenant,
       caller.actor,
-      "SELECT jarvis.security_membership_add($1::uuid)",
+      "SELECT flecs.security_membership_add($1::uuid)",
       randomUUID(),
     );
     await attempt(
       tenant,
       caller.actor,
-      "SELECT jarvis.security_membership_remove($1::uuid)",
+      "SELECT flecs.security_membership_remove($1::uuid)",
       victim,
     );
   }
@@ -380,36 +385,36 @@ void test("add and remove refuse every caller that is not an active Superuser", 
   await attempt(
     tenant,
     randomUUID(),
-    "SELECT jarvis.security_membership_add($1::uuid)",
+    "SELECT flecs.security_membership_add($1::uuid)",
     randomUUID(),
   );
   await attempt(
     tenant,
     undefined,
-    "SELECT jarvis.security_membership_add($1::uuid)",
+    "SELECT flecs.security_membership_add($1::uuid)",
     randomUUID(),
   );
   await attempt(
     undefined,
     callers.holder.actor,
-    "SELECT jarvis.security_membership_add($1::uuid)",
+    "SELECT flecs.security_membership_add($1::uuid)",
     randomUUID(),
   );
   await attempt(
     impostorTenant,
     noSystem,
-    "SELECT jarvis.security_membership_add($1::uuid)",
+    "SELECT flecs.security_membership_add($1::uuid)",
     randomUUID(),
   );
   await attempt(
     retiredTenant,
     retiredHolder,
-    "SELECT jarvis.security_membership_add($1::uuid)",
+    "SELECT flecs.security_membership_add($1::uuid)",
     randomUUID(),
   );
   await asRuntime(tenant, callers.holder.actor, async (client) => {
     await assert.rejects(
-      client.query("SELECT jarvis.security_membership_add(NULL)"),
+      client.query("SELECT flecs.security_membership_add(NULL)"),
       (error: unknown) => (error as { code?: string }).code === refused.code,
     );
   });
@@ -424,7 +429,7 @@ void test("add and remove refuse every caller that is not an active Superuser", 
 
   const listed = await asRuntime(tenant, callers.holder.actor, async (client) =>
     client.query<{ actor: string }>(
-      "SELECT actor_id::text AS actor FROM jarvis.security_superuser_actors() AS h(actor_id)",
+      "SELECT actor_id::text AS actor FROM flecs.security_superuser_actors() AS h(actor_id)",
     ),
   );
   assert.deepEqual(
@@ -446,7 +451,7 @@ void test("the functions act on the session's tenant only", async () => {
   const sharedActor = randomUUID();
   await seedTree(admin, a, [holderOf(holderA)]);
   await seedTree(admin, b, [holderOf(holderB)]);
-  await admin.query("INSERT INTO jarvis.memberships VALUES ($1,$2,'{keep}')", [
+  await admin.query("INSERT INTO flecs.memberships VALUES ($1,$2,'{keep}')", [
     b,
     sharedActor,
   ]);
@@ -488,7 +493,7 @@ void test("the functions act on the session's tenant only", async () => {
   ] as const) {
     const { rows } = await asRuntime(tenant, holder, (client) =>
       client.query<{ actor: string }>(
-        "SELECT actor_id::text AS actor FROM jarvis.security_superuser_actors() AS h(actor_id)",
+        "SELECT actor_id::text AS actor FROM flecs.security_superuser_actors() AS h(actor_id)",
       ),
     );
     assert.deepEqual(
@@ -499,7 +504,7 @@ void test("the functions act on the session's tenant only", async () => {
 });
 
 /**
- * @intent A Superuser cannot remove its own membership (SQLSTATE JS002, the row stays), add is idempotent and never changes an existing member (a legacy permission array survives), remove reports whether a row existed, and add stores exactly the managed marker.
+ * @intent A Superuser cannot remove its own membership (SQLSTATE FS002, the row stays), add is idempotent and never changes an existing member (a legacy permission array survives), remove reports whether a row existed, and add stores exactly the managed marker.
  * @guards I1/D-10 at the database (no self-offboarding), and the rule that provisioning never edits an existing member's permissions (§5.4 seed table, U10 owns migrating legacy arrays).
  */
 void test("add is idempotent and non-destructive, remove never takes the caller's own row", async () => {
@@ -509,14 +514,14 @@ void test("add is idempotent and non-destructive, remove never takes the caller'
   const newcomer = randomUUID();
   await seedTree(admin, tenant, [holderOf(holder)]);
   await admin.query(
-    "INSERT INTO jarvis.memberships VALUES ($1,$2,'{security.managed}'), ($1,$3,'{invoice.create}')",
+    "INSERT INTO flecs.memberships VALUES ($1,$2,'{security.managed}'), ($1,$3,'{docs.write}')",
     [tenant, holder, legacy],
   );
 
   await asRuntime(tenant, holder, async (client) => {
     await assert.rejects(
       call(client, "security_membership_remove", holder),
-      (error: unknown) => (error as { code?: string }).code === "JS002",
+      (error: unknown) => (error as { code?: string }).code === "FS002",
     );
   });
   await asRuntime(
@@ -550,7 +555,7 @@ void test("add is idempotent and non-destructive, remove never takes the caller'
   assert.deepEqual(stored.get(newcomer), ["security.managed"]);
   assert.deepEqual(
     stored.get(legacy),
-    ["invoice.create"],
+    ["docs.write"],
     "a legacy array is never overwritten",
   );
   assert.deepEqual(stored.get(holder), ["security.managed"]);
@@ -566,23 +571,23 @@ void test("remove cascades the actor's resource grants and both writers advance 
   const member = randomUUID();
   const resource = randomUUID();
   await seedTree(admin, tenant, [holderOf(holder)]);
-  await admin.query("INSERT INTO jarvis.memberships VALUES ($1,$2,'{x}')", [
+  await admin.query("INSERT INTO flecs.memberships VALUES ($1,$2,'{x}')", [
     tenant,
     member,
   ]);
   await admin.query(
-    "INSERT INTO jarvis.entities (tenant_id,id) VALUES ($1,$2)",
+    "INSERT INTO flecs.entities (tenant_id,id) VALUES ($1,$2)",
     [tenant, resource],
   );
   await admin.query(
-    "INSERT INTO jarvis.resource_grants VALUES ($1,$2,$3,'invoice.create')",
+    "INSERT INTO flecs.resource_grants VALUES ($1,$2,$3,'docs.write')",
     [tenant, member, resource],
   );
   const visibility = async () =>
     Number(
       (
         await admin.query<{ visibility: string }>(
-          "SELECT visibility FROM jarvis.stream_heads WHERE tenant_id=$1",
+          "SELECT visibility FROM flecs.stream_heads WHERE tenant_id=$1",
           [tenant],
         )
       ).rows[0]?.visibility ?? 0,
@@ -604,7 +609,7 @@ void test("remove cascades the actor's resource grants and both writers advance 
   const afterRemove = await visibility();
   assert.ok(afterRemove > before, "remove advanced visibility");
   const grants = await admin.query(
-    "SELECT 1 FROM jarvis.resource_grants WHERE tenant_id=$1 AND actor_id=$2",
+    "SELECT 1 FROM flecs.resource_grants WHERE tenant_id=$1 AND actor_id=$2",
     [tenant, member],
   );
   assert.equal(grants.rowCount, 0);
@@ -621,44 +626,44 @@ void test("remove cascades the actor's resource grants and both writers advance 
 });
 
 /**
- * @intent Calling security_membership_remove on another active Superuser raises SQLSTATE JS003, leaves that Superuser's membership and resource grants intact, and maps to AccessError("forbidden") through the membershipAdmin adapter; once the target Superuser's Subject is archived, removal succeeds and deletes both its resource grants and its membership row.
+ * @intent Calling security_membership_remove on another active Superuser raises SQLSTATE FS003, leaves that Superuser's membership and resource grants intact, and maps to AccessError("forbidden") through the membershipAdmin adapter; once the target Superuser's Subject is archived, removal succeeds and deletes both its resource grants and its membership row.
  * @guards H3/M6 superuser protection and grant cleanup: a direct membership removal cannot strip an active Superuser out from under its Subject, and an ordinary removal explicitly deletes resource grants under the provisioner's RLS fence.
  */
-void test("remove rejects an active Superuser with JS003 and deletes grants once demoted", async () => {
+void test("remove rejects an active Superuser with FS003 and deletes grants once demoted", async () => {
   const tenant = randomUUID();
   const holder = randomUUID();
   const peerSuperuser = randomUUID();
   const resource = randomUUID();
   await seedTree(admin, tenant, [holderOf(holder), holderOf(peerSuperuser)]);
   await admin.query(
-    "INSERT INTO jarvis.memberships VALUES ($1,$2,'{security.managed}'), ($1,$3,'{security.managed}')",
+    "INSERT INTO flecs.memberships VALUES ($1,$2,'{security.managed}'), ($1,$3,'{security.managed}')",
     [tenant, holder, peerSuperuser],
   );
   await admin.query(
-    "INSERT INTO jarvis.entities (tenant_id,id) VALUES ($1,$2)",
+    "INSERT INTO flecs.entities (tenant_id,id) VALUES ($1,$2)",
     [tenant, resource],
   );
   await admin.query(
-    "INSERT INTO jarvis.resource_grants VALUES ($1,$2,$3,'security.configure')",
+    "INSERT INTO flecs.resource_grants VALUES ($1,$2,$3,'security.configure')",
     [tenant, peerSuperuser, resource],
   );
 
   await asRuntime(tenant, holder, async (client) => {
     await assert.rejects(
       call(client, "security_membership_remove", peerSuperuser),
-      (error: unknown) => (error as { code?: string }).code === "JS003",
-      "active Superuser removal must fail with JS003",
+      (error: unknown) => (error as { code?: string }).code === "FS003",
+      "active Superuser removal must fail with FS003",
     );
   });
   assert.equal((await members(tenant)).has(peerSuperuser), true);
   const keptGrants = await admin.query(
-    "SELECT 1 FROM jarvis.resource_grants WHERE tenant_id=$1 AND actor_id=$2",
+    "SELECT 1 FROM flecs.resource_grants WHERE tenant_id=$1 AND actor_id=$2",
     [tenant, peerSuperuser],
   );
   assert.equal(keptGrants.rowCount, 1);
 
   await admin.query(
-    "UPDATE jarvis.entities SET archived_at = now() WHERE tenant_id=$1 AND name=$2",
+    "UPDATE flecs.entities SET archived_at = now() WHERE tenant_id=$1 AND name=$2",
     [tenant, peerSuperuser],
   );
   await asRuntime(
@@ -675,7 +680,7 @@ void test("remove rejects an active Superuser with JS003 and deletes grants once
   );
   assert.equal((await members(tenant)).has(peerSuperuser), false);
   const clearedGrants = await admin.query(
-    "SELECT 1 FROM jarvis.resource_grants WHERE tenant_id=$1 AND actor_id=$2",
+    "SELECT 1 FROM flecs.resource_grants WHERE tenant_id=$1 AND actor_id=$2",
     [tenant, peerSuperuser],
   );
   assert.equal(clearedGrants.rowCount, 0);
@@ -683,7 +688,7 @@ void test("remove rejects an active Superuser with JS003 and deletes grants once
 
 /**
  * @intent A runtime-created temp-schema object cannot redirect or hijack any reviewed function: temp tables named like every relation they read or write, a temp domain named uuid, text or jsonb whose CHECK would run code, and a temp current_setting never run (the spy stays silent), the real tables are used, and the results are the same as without them.
- * @guards The pinned search_path (pg_catalog, jarvis, pg_temp last) and schema-qualified relations: with pg_temp unlisted Postgres searches the temp schema first for relation and type names, which would run attacker code as the provisioner, including through the membership trigger.
+ * @guards The pinned search_path (pg_catalog, flecs, pg_temp last) and schema-qualified relations: with pg_temp unlisted Postgres searches the temp schema first for relation and type names, which would run attacker code as the provisioner, including through the membership trigger.
  */
 void test("temp-schema objects cannot hijack the definer functions or the membership trigger", async () => {
   const tenant = randomUUID();
@@ -736,24 +741,24 @@ void test("temp-schema objects cannot hijack the definer functions or the member
     );
     await client.query("BEGIN");
     await client.query(
-      "SELECT set_config('jarvis.tenant_id',$1,true), set_config('jarvis.actor_id',$2,true)",
+      "SELECT set_config('flecs.tenant_id',$1,true), set_config('flecs.actor_id',$2,true)",
       [tenant, holder],
     );
     // This session's own casts are qualified too: its search_path puts the temp schema first.
     const added = await client.query(
-      "SELECT jarvis.security_membership_add($1::pg_catalog.uuid) AS changed",
+      "SELECT flecs.security_membership_add($1::pg_catalog.uuid) AS changed",
       [newcomer],
     );
     assert.equal(added.rows[0]?.changed, true);
     const listed = await client.query<{ actor: string }>(
-      "SELECT actor_id::pg_catalog.text AS actor FROM jarvis.security_superuser_actors() AS h(actor_id) ORDER BY 1",
+      "SELECT actor_id::pg_catalog.text AS actor FROM flecs.security_superuser_actors() AS h(actor_id) ORDER BY 1",
     );
     assert.deepEqual(
       listed.rows.map((row) => row.actor),
       [holder, outsider].sort(),
     );
     const removed = await client.query(
-      "SELECT jarvis.security_membership_remove($1::pg_catalog.uuid) AS changed",
+      "SELECT flecs.security_membership_remove($1::pg_catalog.uuid) AS changed",
       [newcomer],
     );
     assert.equal(removed.rows[0]?.changed, true);
@@ -805,7 +810,7 @@ void test("the holder list ignores malformed rows", async () => {
   ]);
   const { rows } = await asRuntime(tenant, good[0], (client) =>
     client.query<{ actor: string }>(
-      "SELECT actor_id::text AS actor FROM jarvis.security_superuser_actors() AS h(actor_id)",
+      "SELECT actor_id::text AS actor FROM flecs.security_superuser_actors() AS h(actor_id)",
     ),
   );
   assert.deepEqual(
@@ -827,15 +832,15 @@ void test("the provisioner is fenced by row-level security on memberships", asyn
   const resource = randomUUID();
   const foreignResource = randomUUID();
   await admin.query(
-    "INSERT INTO jarvis.memberships VALUES ($1,$2,'{a}'), ($1,$3,'{b}'), ($4,$5,'{c}')",
+    "INSERT INTO flecs.memberships VALUES ($1,$2,'{a}'), ($1,$3,'{b}'), ($4,$5,'{c}')",
     [tenant, caller, peer, other, elsewhere],
   );
   await admin.query(
-    "INSERT INTO jarvis.entities (tenant_id,id) VALUES ($1,$2), ($3,$4)",
+    "INSERT INTO flecs.entities (tenant_id,id) VALUES ($1,$2), ($3,$4)",
     [tenant, resource, other, foreignResource],
   );
   await admin.query(
-    "INSERT INTO jarvis.resource_grants VALUES ($1,$2,$3,'p'), ($1,$4,$3,'p'), ($5,$6,$7,'p')",
+    "INSERT INTO flecs.resource_grants VALUES ($1,$2,$3,'p'), ($1,$4,$3,'p'), ($5,$6,$7,'p')",
     [tenant, caller, resource, peer, other, elsewhere, foreignResource],
   );
   const client = await admin.connect();
@@ -844,10 +849,10 @@ void test("the provisioner is fenced by row-level security on memberships", asyn
     const scoped = async (work: () => Promise<void>) => {
       await client.query("BEGIN");
       await client.query(
-        "SELECT set_config('jarvis.tenant_id',$1,true), set_config('jarvis.actor_id',$2,true)",
+        "SELECT set_config('flecs.tenant_id',$1,true), set_config('flecs.actor_id',$2,true)",
         [tenant, caller],
       );
-      await client.query("SET LOCAL ROLE jarvis_provisioner");
+      await client.query("SET LOCAL ROLE flecs_provisioner");
 
       try {
         await work();
@@ -866,30 +871,31 @@ void test("the provisioner is fenced by row-level security on memberships", asyn
       });
 
     await denied(
-      "INSERT INTO jarvis.memberships VALUES (current_setting('jarvis.tenant_id')::uuid, gen_random_uuid(), '{security.managed,invoice.create}')",
+      "INSERT INTO flecs.memberships VALUES (current_setting('flecs.tenant_id')::uuid, gen_random_uuid(), '{security.managed,docs.write}')",
     );
     await denied(
-      "INSERT INTO jarvis.memberships VALUES (current_setting('jarvis.tenant_id')::uuid, gen_random_uuid(), '{}')",
+      "INSERT INTO flecs.memberships VALUES (current_setting('flecs.tenant_id')::uuid, gen_random_uuid(), '{}')",
     );
     await denied(
-      "INSERT INTO jarvis.memberships VALUES ($1, gen_random_uuid(), '{security.managed}')",
+      "INSERT INTO flecs.memberships VALUES ($1, gen_random_uuid(), '{security.managed}')",
       [other],
     );
     await denied(
-      "UPDATE jarvis.memberships SET permissions='{security.managed}'",
+      "UPDATE flecs.memberships SET permissions='{security.managed}'",
     );
     await denied(
-      "INSERT INTO jarvis.features VALUES (current_setting('jarvis.tenant_id')::uuid, 'f', true)",
+      "INSERT INTO flecs.features VALUES (current_setting('flecs.tenant_id')::uuid, 'f', true)",
     );
-    await denied(
-      "INSERT INTO jarvis.resource_grants VALUES ($1, $2, $3, 'q')",
-      [tenant, peer, resource],
-    );
-    await denied("UPDATE jarvis.resource_grants SET permission='q'");
+    await denied("INSERT INTO flecs.resource_grants VALUES ($1, $2, $3, 'q')", [
+      tenant,
+      peer,
+      resource,
+    ]);
+    await denied("UPDATE flecs.resource_grants SET permission='q'");
 
     await scoped(async () => {
       const seen = await client.query(
-        "SELECT actor_id FROM jarvis.memberships ORDER BY actor_id",
+        "SELECT actor_id FROM flecs.memberships ORDER BY actor_id",
       );
       assert.deepEqual(
         seen.rows.map((row) => row.actor_id).sort(),
@@ -897,11 +903,11 @@ void test("the provisioner is fenced by row-level security on memberships", asyn
         "the provisioner sees its tenant's members, not another tenant's",
       );
       const own = await client.query(
-        "DELETE FROM jarvis.memberships WHERE actor_id=current_setting('jarvis.actor_id')::uuid",
+        "DELETE FROM flecs.memberships WHERE actor_id=current_setting('flecs.actor_id')::uuid",
       );
       assert.equal(own.rowCount, 0, "the caller's own row is not deletable");
       const ownGrant = await client.query(
-        "DELETE FROM jarvis.resource_grants WHERE actor_id=current_setting('jarvis.actor_id')::uuid",
+        "DELETE FROM flecs.resource_grants WHERE actor_id=current_setting('flecs.actor_id')::uuid",
       );
       assert.equal(
         ownGrant.rowCount,
@@ -909,7 +915,7 @@ void test("the provisioner is fenced by row-level security on memberships", asyn
         "the caller's own resource grant is not deletable",
       );
       const foreignGrant = await client.query(
-        "DELETE FROM jarvis.resource_grants WHERE actor_id=$1",
+        "DELETE FROM flecs.resource_grants WHERE actor_id=$1",
         [elsewhere],
       );
       assert.equal(
@@ -918,12 +924,12 @@ void test("the provisioner is fenced by row-level security on memberships", asyn
         "another tenant's resource grant is not deletable",
       );
       const peerGrantRemoved = await client.query(
-        "DELETE FROM jarvis.resource_grants WHERE actor_id=$1",
+        "DELETE FROM flecs.resource_grants WHERE actor_id=$1",
         [peer],
       );
       assert.equal(peerGrantRemoved.rowCount, 1);
       const foreign = await client.query(
-        "DELETE FROM jarvis.memberships WHERE actor_id=$1",
+        "DELETE FROM flecs.memberships WHERE actor_id=$1",
         [elsewhere],
       );
       assert.equal(
@@ -932,7 +938,7 @@ void test("the provisioner is fenced by row-level security on memberships", asyn
         "another tenant's row is not deletable",
       );
       const peerRemoved = await client.query(
-        "DELETE FROM jarvis.memberships WHERE actor_id=$1",
+        "DELETE FROM flecs.memberships WHERE actor_id=$1",
         [peer],
       );
       assert.equal(peerRemoved.rowCount, 1);
@@ -943,7 +949,7 @@ void test("the provisioner is fenced by row-level security on memberships", asyn
 
   await asRuntime(tenant, caller, async (runtimeClient) => {
     const own = await runtimeClient.query(
-      "SELECT actor_id FROM jarvis.memberships",
+      "SELECT actor_id FROM flecs.memberships",
     );
     assert.deepEqual(
       own.rows.map((row) => row.actor_id),
@@ -951,7 +957,7 @@ void test("the provisioner is fenced by row-level security on memberships", asyn
       "runtime still sees only its own membership",
     );
     const ownGrants = await runtimeClient.query(
-      "SELECT actor_id FROM jarvis.resource_grants",
+      "SELECT actor_id FROM flecs.resource_grants",
     );
     assert.deepEqual(
       ownGrants.rows.map((row) => row.actor_id),
@@ -1155,7 +1161,7 @@ void test("the shared holder scenario gives the same answers on Postgres", async
   try {
     await runHolderScenario(w);
     const seeded = await w.admin.query<{ n: number }>(
-      "SELECT count(*)::int AS n FROM jarvis.memberships WHERE tenant_id=$1 AND permissions='{security.managed}'",
+      "SELECT count(*)::int AS n FROM flecs.memberships WHERE tenant_id=$1 AND permissions='{security.managed}'",
       [w.tenant],
     );
     assert.equal(
@@ -1230,7 +1236,7 @@ void test("provisioning is atomic, race-safe and revokes the next request", asyn
       api.remove(holderContext, w.actors.explicit ?? ""),
       (error: unknown) =>
         error instanceof AccessError && error.code === "forbidden",
-      "removing an active Superuser directly is refused with JS003 -> forbidden",
+      "removing an active Superuser directly is refused with FS003 -> forbidden",
     );
     await api.archive(holderContext, w.actors.explicit ?? "");
     assert.equal(
@@ -1300,11 +1306,11 @@ void test("the holder list is tenant-scoped even where row-level security does n
       [b, holderB],
     ] as const) {
       await client.query("BEGIN");
-      await client.query("SELECT set_config('jarvis.tenant_id',$1,true)", [
+      await client.query("SELECT set_config('flecs.tenant_id',$1,true)", [
         tenant,
       ]);
       const { rows } = await client.query<{ actor: string }>(
-        "SELECT actor_id::text AS actor FROM jarvis.security_superuser_actors() AS h(actor_id)",
+        "SELECT actor_id::text AS actor FROM flecs.security_superuser_actors() AS h(actor_id)",
       );
       await client.query("ROLLBACK");
       assert.deepEqual(
@@ -1315,7 +1321,7 @@ void test("the holder list is tenant-scoped even where row-level security does n
 
     await client.query("BEGIN");
     const { rows: unscoped } = await client.query(
-      "SELECT actor_id FROM jarvis.security_superuser_actors() AS h(actor_id)",
+      "SELECT actor_id FROM flecs.security_superuser_actors() AS h(actor_id)",
     );
     await client.query("ROLLBACK");
     assert.equal(unscoped.length, 0, "no tenant setting, no holders");

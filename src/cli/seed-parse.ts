@@ -1,6 +1,10 @@
 import { parseArgs } from "node:util";
 import { actorIdSchema, tenantIdSchema } from "../contracts/context";
 import { labelSchema } from "../contracts/security-model";
+import {
+  resolvePostgresSchema,
+  type PostgresSchemaConfig,
+} from "../postgres/schema";
 
 export const bootstrapCapability = "security.bootstrap";
 export const securityFeatureFlag = "security.enabled";
@@ -20,6 +24,8 @@ export type SeedOptions = Readonly<{
   name: string;
   /** Assert that the tenant has no Superuser; with one present the run is refused instead of ending as a no-op. */
   recover: boolean;
+  /** Optional PostgreSQL schema, role, and GUC overrides. */
+  db?: PostgresSchemaConfig;
 }>;
 
 /** The two connection strings the seed needs; both come from the environment, never from arguments. */
@@ -27,7 +33,7 @@ export type SeedUrls = Readonly<{ adminUrl: string; runtimeUrl: string }>;
 
 /** What the seed found in the database before it changed anything. */
 export type SeedFacts = Readonly<{
-  /** Actor ids (lower case) of the tenant's active Superusers, from `jarvis.security_superuser_actors()`. */
+  /** Actor ids (lower case) of the tenant's active Superusers, from `flecs.security_superuser_actors()`. */
   superusers: readonly string[];
   /** The permissions of `--actor`'s membership row, or `undefined` when it has none. */
   membership: readonly string[] | undefined;
@@ -55,8 +61,45 @@ export type SeedOutput = Readonly<{
   error(line: string): void;
 }>;
 
-const usage = `usage: npm run security:seed -- --tenant <uuid> --actor <uuid> [--name <text>] [--recover]
-  environment: JARVIS_ADMIN_URL (the admin database role) and JARVIS_RUNTIME_URL (the restricted jarvis_runtime role)`;
+const usage = `usage: npm run security:seed -- --tenant <uuid> --actor <uuid> [--name <text>] [--recover] [--schema <name>] [--runtime-role <name>] [--guc-prefix <name>]
+  environment: FLECS_ADMIN_URL (the admin database role) and FLECS_RUNTIME_URL (the restricted flecs_runtime role)`;
+
+export function parseDbOptions(
+  values: Readonly<{
+    schema?: string | undefined;
+    "runtime-role"?: string | undefined;
+    "guc-prefix"?: string | undefined;
+  }>,
+  usageText: string,
+): PostgresSchemaConfig | undefined {
+  const schema = values.schema;
+  const runtimeRole = values["runtime-role"];
+  const gucPrefix = values["guc-prefix"];
+
+  if (
+    schema === undefined &&
+    runtimeRole === undefined &&
+    gucPrefix === undefined
+  ) {
+    return undefined;
+  }
+
+  const db: PostgresSchemaConfig = {
+    ...(schema !== undefined ? { schema } : {}),
+    ...(runtimeRole !== undefined ? { runtimeRole } : {}),
+    ...(gucPrefix !== undefined ? { gucPrefix } : {}),
+  };
+
+  try {
+    resolvePostgresSchema(db);
+  } catch (error) {
+    throw new SeedUsageError(
+      `${error instanceof Error ? error.message : "invalid database schema configuration"}\n${usageText}`,
+    );
+  }
+
+  return db;
+}
 
 export function hasExactPermission(
   permissions: readonly string[] | undefined,
@@ -104,6 +147,9 @@ export function parseSeedArguments(argv: readonly string[]): SeedOptions {
         actor: { type: "string" },
         name: { type: "string" },
         recover: { type: "boolean" },
+        schema: { type: "string" },
+        "runtime-role": { type: "string" },
+        "guc-prefix": { type: "string" },
         "security-only": { type: "boolean" },
       },
     });
@@ -135,11 +181,13 @@ export function parseSeedArguments(argv: readonly string[]): SeedOptions {
     );
   }
 
+  const db = parseDbOptions(values, usage);
   return {
     tenant: tenant.data.toLowerCase(),
     actor: actor.data.toLowerCase(),
     name: name.data,
     recover: values.recover === true,
+    ...(db ? { db } : {}),
   };
 }
 
@@ -178,27 +226,26 @@ export function endpointOf(url: URL): string {
  * @throws SeedUsageError when either is missing or not a URL, or when they name the same role and database.
  */
 export function readSeedUrls(env: NodeJS.ProcessEnv): SeedUrls {
-  const adminUrl = env.JARVIS_ADMIN_URL;
-  const runtimeUrl = env.JARVIS_RUNTIME_URL;
+  const adminUrl = env.FLECS_ADMIN_URL;
+  const runtimeUrl = env.FLECS_RUNTIME_URL;
 
   if (!adminUrl) {
     throw new SeedUsageError(
-      "JARVIS_ADMIN_URL is required: the seed runs with the admin database credential and never with the runtime one",
+      "FLECS_ADMIN_URL is required: the seed runs with the admin database credential and never with the runtime one",
     );
   }
 
   if (!runtimeUrl) {
-    throw new SeedUsageError("JARVIS_RUNTIME_URL is required");
+    throw new SeedUsageError("FLECS_RUNTIME_URL is required");
   }
 
-  const invalid =
-    "JARVIS_ADMIN_URL and JARVIS_RUNTIME_URL must be database URLs";
+  const invalid = "FLECS_ADMIN_URL and FLECS_RUNTIME_URL must be database URLs";
   const admin = parseDatabaseUrl(adminUrl, invalid);
   const runtime = parseDatabaseUrl(runtimeUrl, invalid);
 
   if (endpointOf(admin) === endpointOf(runtime)) {
     throw new SeedUsageError(
-      "JARVIS_ADMIN_URL names the same role and database as JARVIS_RUNTIME_URL: the admin credential is required",
+      "FLECS_ADMIN_URL names the same role and database as FLECS_RUNTIME_URL: the admin credential is required",
     );
   }
 

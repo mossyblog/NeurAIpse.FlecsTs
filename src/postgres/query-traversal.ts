@@ -142,14 +142,14 @@ export function traversalMatch(
   const kind = classifyTerm(term);
   const table =
     kind === "child_of"
-      ? ("jarvis.entities" as const)
+      ? ("flecs.entities" as const)
       : kind === "relationship"
-        ? ("jarvis.edges" as const)
+        ? ("flecs.edges" as const)
         : kind === "data_pair"
-          ? ("jarvis.pair_values" as const)
+          ? ("flecs.pair_values" as const)
           : kind === "component"
-            ? ("jarvis.components" as const)
-            : ("jarvis.tags" as const);
+            ? ("flecs.components" as const)
+            : ("flecs.tags" as const);
   const { relationship: upward, includeSelf } = traversal;
   const parts = buildTraversalParts(
     term,
@@ -168,16 +168,16 @@ export function traversalMatch(
               a.ambiguous OR p.ambiguous
             FROM ancestors a JOIN LATERAL (
               SELECT p.id, p.creation_ordinal, false AS ambiguous
-              FROM jarvis.entities d
-              JOIN jarvis.entities p ON p.tenant_id=d.tenant_id AND p.id=d.parent_id
+              FROM flecs.entities d
+              JOIN flecs.entities p ON p.tenant_id=d.tenant_id AND p.id=d.parent_id
               WHERE ${upward === childOfName ? "true" : "false"}
                 AND d.tenant_id=e.tenant_id AND d.id=a.id
               UNION ALL
               SELECT p.id, p.creation_ordinal,
                 (p.creation_ordinal IS NULL AND
                   count(*) FILTER (WHERE p.creation_ordinal IS NULL) OVER () > 1) AS ambiguous
-              FROM jarvis.edges edge
-              JOIN jarvis.entities p ON p.tenant_id=edge.tenant_id AND p.id=edge.target
+              FROM flecs.edges edge
+              JOIN flecs.entities p ON p.tenant_id=edge.tenant_id AND p.id=edge.target
               WHERE ${upward === childOfName ? "false" : "true"}
                 AND edge.tenant_id=e.tenant_id AND edge.source=a.id
                 AND edge.relationship=${bind(upward)}

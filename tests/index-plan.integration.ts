@@ -10,12 +10,12 @@ import { recordStatements, type Statement } from "./postgres-provenance";
 import { explainReads, type PlanNode } from "./plan-fixture";
 import { seedTenant } from "./tenant-fixture";
 
-const runtimeUrl = process.env.JARVIS_RUNTIME_URL;
-const adminUrl = process.env.JARVIS_ADMIN_URL;
+const runtimeUrl = process.env.FLECS_RUNTIME_URL;
+const adminUrl = process.env.FLECS_ADMIN_URL;
 
 if (!runtimeUrl || !adminUrl) {
   throw new Error(
-    "JARVIS_RUNTIME_URL and JARVIS_ADMIN_URL are required; integration tests never skip",
+    "FLECS_RUNTIME_URL and FLECS_ADMIN_URL are required; integration tests never skip",
   );
 }
 
@@ -56,41 +56,41 @@ function listingFixture(): Promise<Fixture> {
     // Target tenant: 20k entities, 1 in 10 archived, the oldest `legacyCount`
     // active ones carry NULL ordinals (pre-ordinal legacy rows).
     await admin.query(
-      `INSERT INTO jarvis.entities (tenant_id, id, archived_at)
+      `INSERT INTO flecs.entities (tenant_id, id, archived_at)
        SELECT $1, gen_random_uuid(), CASE WHEN n % 10 = 0 THEN now() END
        FROM generate_series(1, 20000) AS n`,
       [tenant],
     );
     await admin.query(
-      `UPDATE jarvis.entities SET creation_ordinal = NULL
+      `UPDATE flecs.entities SET creation_ordinal = NULL
        WHERE tenant_id = $1 AND id IN (
-         SELECT id FROM jarvis.entities
+         SELECT id FROM flecs.entities
          WHERE tenant_id = $1 AND archived_at IS NULL
          ORDER BY creation_ordinal LIMIT $2
        )`,
       [tenant, legacyCount],
     );
     await admin.query(
-      `INSERT INTO jarvis.tags (tenant_id, entity_id, name)
-       SELECT tenant_id, id, 'Listed' FROM jarvis.entities WHERE tenant_id = $1`,
+      `INSERT INTO flecs.tags (tenant_id, entity_id, name)
+       SELECT tenant_id, id, 'Listed' FROM flecs.entities WHERE tenant_id = $1`,
       [tenant],
     );
 
     // Noise: other tenants sharing the same tables and indexes.
     for (const noiseTenant of noiseTenants) {
       await admin.query(
-        `INSERT INTO jarvis.entities (tenant_id, id)
+        `INSERT INTO flecs.entities (tenant_id, id)
          SELECT $1, gen_random_uuid() FROM generate_series(1, 8000)`,
         [noiseTenant],
       );
       await admin.query(
-        `INSERT INTO jarvis.tags (tenant_id, entity_id, name)
-         SELECT tenant_id, id, 'Listed' FROM jarvis.entities WHERE tenant_id = $1`,
+        `INSERT INTO flecs.tags (tenant_id, entity_id, name)
+         SELECT tenant_id, id, 'Listed' FROM flecs.entities WHERE tenant_id = $1`,
         [noiseTenant],
       );
     }
 
-    await admin.query("ANALYZE jarvis.entities, jarvis.tags");
+    await admin.query("ANALYZE flecs.entities, flecs.tags");
     const statements: Statement[] = [];
     const adapter = new PostgresAdapter(
       recordStatements(rawRuntime, statements),
@@ -120,7 +120,7 @@ function listingFixture(): Promise<Fixture> {
 
 /**
  * @intent Every statement the paged active-entities listing sends that reads
- * jarvis.entities does so through an index and never sorts: the creation-order
+ * flecs.entities does so through an index and never sorts: the creation-order
  * ORDER BY is satisfied by an index, so a tenant's whole entity set is not
  * sorted per page.
  * @guards Forward DB fix for index alignment: ordered listings must stay
@@ -134,7 +134,7 @@ void test("the paged listing reads entities through an index without sorting", a
   );
   assert.ok(
     touchingEntities.length > 0,
-    "the listing must read jarvis.entities (otherwise this test proves nothing)",
+    "the listing must read flecs.entities (otherwise this test proves nothing)",
   );
 
   for (const nodes of touchingEntities) {
@@ -150,7 +150,7 @@ void test("the paged listing reads entities through an index without sorting", a
           (node["Node Type"] ?? "").startsWith("Index") &&
           node["Relation Name"] === "entities",
       ),
-      `listing must read jarvis.entities through an index: ${types.join(" > ")}`,
+      `listing must read flecs.entities through an index: ${types.join(" > ")}`,
     );
   }
 });
@@ -168,7 +168,7 @@ void test("legacy entities without an ordinal list first, in id order", async ()
     id: string;
     creation_ordinal: string | null;
   }>(
-    `SELECT id, creation_ordinal::text FROM jarvis.entities
+    `SELECT id, creation_ordinal::text FROM flecs.entities
      WHERE tenant_id = $1 AND archived_at IS NULL
      ORDER BY creation_ordinal ASC NULLS FIRST, id LIMIT $2`,
     [tenant, pageSize],

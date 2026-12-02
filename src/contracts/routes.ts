@@ -11,7 +11,7 @@ export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
  * the telemetry route labels all derive from this one descriptor, so a route is declared once.
  */
 export type RouteContract = Readonly<{
-  /** Stable operation id, unique across the table (`invoice.save`). */
+  /** Stable operation id, unique across the table (`documents.save`). */
   name: string;
   method: HttpMethod;
   /** Path template whose `:name` segments are validated by `params`. */

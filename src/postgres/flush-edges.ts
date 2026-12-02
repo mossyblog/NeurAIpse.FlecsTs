@@ -54,7 +54,7 @@ export async function writePairs(
       `WITH batch AS (
          SELECT unnest($2::uuid[]) AS source, unnest($3::text[]) AS component, unnest($4::uuid[]) AS target
        )
-       DELETE FROM jarvis.pair_values pair USING batch
+       DELETE FROM flecs.pair_values pair USING batch
        WHERE pair.tenant_id=$1 AND pair.source = batch.source AND pair.component = batch.component AND pair.target = batch.target`,
       [
         removals.map((item) => item.source),
@@ -69,7 +69,7 @@ export async function writePairs(
       `WITH batch AS (
          SELECT unnest($2::uuid[]) AS source, unnest($3::text[]) AS component, unnest($4::uuid[]) AS target, unnest($5::jsonb[]) AS value
        )
-       INSERT INTO jarvis.pair_values (tenant_id, source, component, target, value)
+       INSERT INTO flecs.pair_values (tenant_id, source, component, target, value)
        SELECT $1, batch.source, batch.component, batch.target, batch.value FROM batch
        ORDER BY batch.source, batch.component COLLATE "C", batch.target
        ON CONFLICT (tenant_id, source, component, target) DO UPDATE SET value = excluded.value`,
@@ -111,7 +111,7 @@ async function removeEdgeBatch(
       `WITH batch AS (
          SELECT unnest($2::uuid[]) AS source, unnest($3::text[]) AS relationship, unnest($4::uuid[]) AS target
        )
-       DELETE FROM jarvis.edges edge USING batch
+       DELETE FROM flecs.edges edge USING batch
        WHERE edge.tenant_id=$1 AND edge.source = batch.source AND edge.relationship = batch.relationship AND edge.target = batch.target`,
       [
         regular.map((item) => item.source),
@@ -155,7 +155,7 @@ async function addEdgeBatch(
       `WITH batch AS (
          SELECT unnest($2::uuid[]) AS source, unnest($3::text[]) AS relationship, unnest($4::uuid[]) AS target
        )
-       INSERT INTO jarvis.edges (tenant_id, source, relationship, target)
+       INSERT INTO flecs.edges (tenant_id, source, relationship, target)
        SELECT $1, batch.source, batch.relationship, batch.target FROM batch
        ORDER BY batch.source, batch.relationship COLLATE "C", batch.target
        ON CONFLICT DO NOTHING

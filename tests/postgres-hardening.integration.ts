@@ -18,12 +18,12 @@ import {
 } from "../src/ecs/errors";
 import { seedTenant } from "./tenant-fixture";
 
-const runtimeUrl = process.env.JARVIS_RUNTIME_URL;
-const adminUrl = process.env.JARVIS_ADMIN_URL;
+const runtimeUrl = process.env.FLECS_RUNTIME_URL;
+const adminUrl = process.env.FLECS_ADMIN_URL;
 
 if (!runtimeUrl || !adminUrl) {
   throw new Error(
-    "JARVIS_RUNTIME_URL and JARVIS_ADMIN_URL are required; integration tests never skip",
+    "FLECS_RUNTIME_URL and FLECS_ADMIN_URL are required; integration tests never skip",
   );
 }
 
@@ -57,7 +57,7 @@ async function grant(
   permission = readPerm,
 ) {
   await admin.query(
-    "INSERT INTO jarvis.resource_grants (tenant_id,actor_id,resource_id,permission) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+    "INSERT INTO flecs.resource_grants (tenant_id,actor_id,resource_id,permission) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
     [tenant, actor, resourceId, permission],
   );
 }
@@ -514,11 +514,11 @@ void test("stream cursor re-issuance refreshes issued_at and runtime pool enforc
   // Age the cursor to 23 hours ago (still inside the 24h window so DELETE leaves it),
   // then re-issue at the same position and verify issued_at was refreshed.
   await admin.query(
-    "UPDATE jarvis.stream_cursors SET issued_at = now() - interval '23 hours' WHERE tenant_id=$1 AND actor_id=$2 AND view_key=$3",
+    "UPDATE flecs.stream_cursors SET issued_at = now() - interval '23 hours' WHERE tenant_id=$1 AND actor_id=$2 AND view_key=$3",
     [tenant, actor, viewKey],
   );
   const { rows: beforeRows } = await admin.query<{ issued_at: Date }>(
-    "SELECT issued_at FROM jarvis.stream_cursors WHERE tenant_id=$1 AND actor_id=$2 AND view_key=$3",
+    "SELECT issued_at FROM flecs.stream_cursors WHERE tenant_id=$1 AND actor_id=$2 AND view_key=$3",
     [tenant, actor, viewKey],
   );
   const beforeIssuedAt = beforeRows[0]?.issued_at;
@@ -537,19 +537,18 @@ void test("stream cursor re-issuance refreshes issued_at and runtime pool enforc
   assert.equal(secondCursor, firstCursor);
 
   const { rows: afterRows } = await admin.query<{ issued_at: Date }>(
-    "SELECT issued_at FROM jarvis.stream_cursors WHERE tenant_id=$1 AND actor_id=$2 AND view_key=$3",
+    "SELECT issued_at FROM flecs.stream_cursors WHERE tenant_id=$1 AND actor_id=$2 AND view_key=$3",
     [tenant, actor, viewKey],
   );
   const afterIssuedAt = afterRows[0]?.issued_at;
   assert.ok(afterIssuedAt instanceof Date);
   assert.ok(afterIssuedAt.getTime() > beforeIssuedAt.getTime());
 
-  // openRuntimePool must reject the owner role with neutral wording (no invoice reference).
+  // openRuntimePool must reject the owner role with neutral wording.
   await assert.rejects(
     openRuntimePool(adminUrl),
     (error) =>
       error instanceof InvariantError &&
-      !/invoice/i.test(error.message) &&
       /restricted runtime database role/.test(error.message),
   );
 });
@@ -749,7 +748,7 @@ void test("keyset paging keeps numeric order beyond 2^53", async () => {
   });
   // Seed exact JSONB numbers that JavaScript cannot distinguish.
   await admin.query(
-    `UPDATE jarvis.components SET value = CASE WHEN entity_id = $2 THEN '9007199254740992'::jsonb ELSE '9007199254740993'::jsonb END
+    `UPDATE flecs.components SET value = CASE WHEN entity_id = $2 THEN '9007199254740992'::jsonb ELSE '9007199254740993'::jsonb END
      WHERE tenant_id = $1 AND name = $3 AND entity_id = ANY($4::uuid[])`,
     [tenant, ids[0], rank.name, ids],
   );
@@ -869,7 +868,7 @@ void test("postgres storage extensions run inside transaction scope and expire o
       dbProbe: (scope) => ({
         activeTenant: async () => {
           const { rows } = await scope.client.query<{ tenant: string | null }>(
-            "SELECT nullif(current_setting('jarvis.tenant_id', true), '') AS tenant",
+            "SELECT nullif(current_setting('flecs.tenant_id', true), '') AS tenant",
           );
           return rows[0]?.tenant ?? null;
         },

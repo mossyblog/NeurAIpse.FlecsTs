@@ -48,13 +48,13 @@ export const securityComponents = Object.freeze({
     assignmentSchema,
     "role assignment terms",
     "How a subject holds a group: kind, enablement, expiry and opt-in choice",
-    ["Security role assignment", "Employee directory group membership"],
+    ["Security role assignment", "Project team membership"],
   ),
   Attributes: reviewed(
     securityFactsSchema,
     "assignment facts",
     "Tracked assignment facts for a subject",
-    ["Security subject", "Employee directory cohort"],
+    ["Security subject", "Workspace access group"],
   ),
   CohortAssignment: reviewed(
     cohortAssignmentSchema,
@@ -78,7 +78,7 @@ export const securityComponents = Object.freeze({
     securityRulesSchema,
     "ordered group-selection rules",
     "Criteria and outcomes for selecting a group",
-    ["Security cohort", "Employee directory cohort"],
+    ["Security cohort", "Department access cohort"],
   ),
   RolePolicy: reviewed(
     roleMembershipPolicySchema,

@@ -24,7 +24,7 @@ export const legacyDecisions: Record<string, unknown> = {
     ],
     permissions: [
       [
-        "invoice.read",
+        "docs.read",
         [
           {
             roleId: "r:viewer",
@@ -37,7 +37,7 @@ export const legacyDecisions: Record<string, unknown> = {
         ],
       ],
       [
-        "invoice.create",
+        "docs.write",
         [
           {
             roleId: "r:editor",
@@ -67,7 +67,7 @@ export const legacyDecisions: Record<string, unknown> = {
     ],
     permissions: [
       [
-        "invoice.read",
+        "docs.read",
         [
           {
             roleId: "r:viewer",
@@ -81,7 +81,7 @@ export const legacyDecisions: Record<string, unknown> = {
         ],
       ],
       [
-        "invoice.create",
+        "docs.write",
         [
           {
             roleId: "r:sales",
@@ -112,7 +112,7 @@ export const legacyDecisions: Record<string, unknown> = {
     ],
     permissions: [
       [
-        "invoice.create",
+        "docs.write",
         [
           {
             roleId: "r:sales",
@@ -122,7 +122,7 @@ export const legacyDecisions: Record<string, unknown> = {
         ],
       ],
       [
-        "invoice.read",
+        "docs.read",
         [
           {
             roleId: "r:viewer",
@@ -153,7 +153,7 @@ export const legacyDecisions: Record<string, unknown> = {
     ],
     permissions: [
       [
-        "invoice.create",
+        "docs.write",
         [
           {
             roleId: "r:sales",
@@ -184,7 +184,7 @@ export const legacyDecisions: Record<string, unknown> = {
     ],
     permissions: [
       [
-        "invoice.create",
+        "docs.write",
         [
           {
             roleId: "r:sales",
@@ -285,7 +285,7 @@ export const legacyDecisions: Record<string, unknown> = {
     ],
     permissions: [
       [
-        "invoice.read",
+        "docs.read",
         [
           {
             roleId: "r:viewer",
@@ -294,7 +294,7 @@ export const legacyDecisions: Record<string, unknown> = {
         ],
       ],
       [
-        "invoice.create",
+        "docs.write",
         [
           {
             roleId: "r:sales",

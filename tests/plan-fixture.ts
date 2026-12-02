@@ -46,9 +46,9 @@ export async function explainAsRuntime(
 
   try {
     await client.query("BEGIN");
-    await client.query("SET LOCAL ROLE jarvis_runtime");
+    await client.query("SET LOCAL ROLE flecs_runtime");
     await client.query(
-      "SELECT set_config('jarvis.tenant_id',$1,true), set_config('jarvis.actor_id',$2,true)",
+      "SELECT set_config('flecs.tenant_id',$1,true), set_config('flecs.actor_id',$2,true)",
       [tenantId, actorId],
     );
     const { rows } = await client.query<{

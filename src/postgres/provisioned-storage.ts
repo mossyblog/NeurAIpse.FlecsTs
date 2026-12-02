@@ -2,6 +2,7 @@ import type { PoolClient } from "pg";
 import { InvariantError } from "../ecs/errors";
 import type { MembershipAdmin, StorageTransaction } from "../ecs/storage";
 import { membershipAdmin } from "./membership-admin";
+import type { PostgresSchemaConfig } from "./schema";
 import { scopedStorage } from "./storage";
 import type { OperationAccess, PostgresExtensionFactory } from "./storage";
 
@@ -16,6 +17,8 @@ import type { OperationAccess, PostgresExtensionFactory } from "./storage";
  * @param callback - Work to run with the provisioning scope.
  * @param operationAccess - Answers `hasOperationAccess` inside the command's scoped storage.
  * @param extensions - Optional host storage extension factories bound to this transaction scope.
+ * @param db - Optional PostgreSQL schema and refusal SQLSTATE overrides.
+ * @param extensionClient - Optional unwrapped traced client passed to host extension factories.
  * @returns A promise resolving to the callback result.
  */
 export async function provisionedStorage<T>(
@@ -24,9 +27,11 @@ export async function provisionedStorage<T>(
   callback: (tx: StorageTransaction) => Promise<T>,
   operationAccess?: OperationAccess,
   extensions?: Readonly<Record<string, PostgresExtensionFactory>>,
+  db?: PostgresSchemaConfig,
+  extensionClient?: PoolClient,
 ): Promise<T> {
   let active = true;
-  const admin = membershipAdmin(c);
+  const admin = membershipAdmin(c, db);
 
   const live =
     <A extends unknown[], R>(call: (...args: A) => Promise<R>) =>
@@ -60,6 +65,7 @@ export async function provisionedStorage<T>(
         ),
       operationAccess,
       extensions,
+      extensionClient,
     );
   } finally {
     active = false;

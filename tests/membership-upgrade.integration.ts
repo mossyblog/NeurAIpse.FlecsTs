@@ -15,17 +15,46 @@ import {
 } from "./membership-provisioning-fixture";
 import { seedTree } from "./security-tree-fixture";
 
-const adminUrl = process.env.JARVIS_ADMIN_URL;
-const runtimeUrl = process.env.JARVIS_RUNTIME_URL;
+const adminUrl = process.env.FLECS_ADMIN_URL;
+const runtimeUrl = process.env.FLECS_RUNTIME_URL;
 
 if (!adminUrl || !runtimeUrl) {
   throw new Error(
-    "JARVIS_ADMIN_URL and JARVIS_RUNTIME_URL are required; integration tests never skip",
+    "FLECS_ADMIN_URL and FLECS_RUNTIME_URL are required; integration tests never skip",
   );
 }
 
-const provisioningMigration =
-  "20261122010000_security_membership_provisioning.sql";
+const baselineMigration = "001_flecs_core.sql";
+
+const syntheticForwardMigrations: readonly Readonly<{
+  name: string;
+  sql: string;
+}>[] = [
+  {
+    name: "901_synthetic_provisioning_audit.sql",
+    sql: `
+      BEGIN;
+      CREATE TABLE IF NOT EXISTS flecs.synthetic_provisioning_audit (
+        tenant_id uuid NOT NULL,
+        noted_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (tenant_id)
+      );
+      ALTER TABLE flecs.synthetic_provisioning_audit ENABLE ROW LEVEL SECURITY;
+      ALTER TABLE flecs.synthetic_provisioning_audit FORCE ROW LEVEL SECURITY;
+      COMMIT;
+    `,
+  },
+  {
+    name: "902_synthetic_membership_online_indexes.sql",
+    sql: `
+      CREATE INDEX CONCURRENTLY IF NOT EXISTS memberships_tenant_actor_online
+        ON flecs.memberships (tenant_id, actor_id);
+      CREATE INDEX CONCURRENTLY IF NOT EXISTS resource_grants_tenant_actor_online
+        ON flecs.resource_grants (tenant_id, actor_id);
+    `,
+  },
+];
+
 const compareUtf16 = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 function withDatabase(connectionString: string, name: string): string {
@@ -66,16 +95,17 @@ after(async () => {
 });
 
 /**
- * Build the upgraded database once: every migration before the provisioning one, a seeded live
- * tenant (legacy memberships, a resource grant, a > 4 KB JSONB component, stream head, view, events,
- * cursor and receipt, and a Security tree whose Superuser is one of the legacy members), then the
- * provisioning migration applied statement by statement the way psql applies it.
+ * Build the upgraded database once: apply the baseline schema, seed a live
+ * tenant (legacy memberships, a resource grant, a > 4 KB JSONB component,
+ * stream head, view, events, cursor and receipt, and a Security tree whose
+ * Superuser is one of the legacy members), then apply synthetic forward
+ * migrations statement by statement the way psql applies them.
  * @returns Pools onto the upgraded database and the seeded ids.
  */
 function upgradedDatabase(): Promise<Upgraded> {
   upgraded ??= (async () => {
     const root = new Pool({ connectionString: adminUrl });
-    const dbName = `secu3_up_${randomBytes(5).toString("hex")}`;
+    const dbName = `flecs_mem_up_${randomBytes(5).toString("hex")}`;
     await root.query(`CREATE DATABASE "${dbName}"`);
     const admin = new Pool({
       connectionString: withDatabase(adminUrl ?? "", dbName),
@@ -108,22 +138,21 @@ function upgradedDatabase(): Promise<Upgraded> {
     };
 
     const files = listMigrations();
-    const at = files.indexOf(provisioningMigration);
     assert.ok(
-      at > 0,
-      `${provisioningMigration} must exist and have predecessors`,
+      files.includes(baselineMigration),
+      `${baselineMigration} must exist`,
     );
     const client = await admin.connect();
 
     try {
-      for (const file of files.slice(0, at)) {
+      for (const file of files) {
         await applyMigration(client, file, readMigration(file));
       }
 
-      const seed = await seedLegacy(admin, client);
+      const seed = await seedBaseline(admin, client);
 
-      for (const file of files.slice(at)) {
-        await applyMigration(client, file, readMigration(file));
+      for (const migration of syntheticForwardMigrations) {
+        await applyMigration(client, migration.name, migration.sql);
       }
 
       return { admin, runtime, dbName, seed };
@@ -135,7 +164,7 @@ function upgradedDatabase(): Promise<Upgraded> {
   return upgraded;
 }
 
-async function seedLegacy(admin: Pool, client: PoolClient): Promise<Seed> {
+async function seedBaseline(admin: Pool, client: PoolClient): Promise<Seed> {
   const seed: Seed = {
     tenant: randomUUID(),
     holder: randomUUID(),
@@ -147,43 +176,43 @@ async function seedLegacy(admin: Pool, client: PoolClient): Promise<Seed> {
   };
   const { tenant, holder, legacy, resource, entity } = seed;
   await client.query(
-    "INSERT INTO jarvis.memberships VALUES ($1,$2,ARRAY['legacy.read','legacy.write']), ($1,$3,ARRAY['invoice.create'])",
+    "INSERT INTO flecs.memberships VALUES ($1,$2,ARRAY['legacy.read','legacy.write']), ($1,$3,ARRAY['docs.write'])",
     [tenant, holder, legacy],
   );
   await client.query(
-    "INSERT INTO jarvis.features VALUES ($1,'upg.enabled',true)",
+    "INSERT INTO flecs.features VALUES ($1,'upg.enabled',true)",
     [tenant],
   );
   await client.query(
-    "INSERT INTO jarvis.entities (tenant_id,id,name) VALUES ($1,$2,'Seeded'), ($1,$3,'Resource')",
+    "INSERT INTO flecs.entities (tenant_id,id,name) VALUES ($1,$2,'Seeded'), ($1,$3,'Resource')",
     [tenant, entity, resource],
   );
   await client.query(
-    "INSERT INTO jarvis.components VALUES ($1,$2,'LargePayload',$3::jsonb)",
+    "INSERT INTO flecs.components VALUES ($1,$2,'LargePayload',$3::jsonb)",
     [tenant, entity, JSON.stringify({ externalRef: largeBlob })],
   );
   await client.query(
-    "INSERT INTO jarvis.resource_grants VALUES ($1,$2,$3,'invoice.create')",
+    "INSERT INTO flecs.resource_grants VALUES ($1,$2,$3,'docs.write')",
     [tenant, legacy, resource],
   );
   await client.query(
-    "INSERT INTO jarvis.stream_heads (tenant_id, position, visibility, replay_floor) VALUES ($1,7,1,0) ON CONFLICT (tenant_id) DO UPDATE SET position=7, replay_floor=0",
+    "INSERT INTO flecs.stream_heads (tenant_id, position, visibility, replay_floor) VALUES ($1,7,1,0) ON CONFLICT (tenant_id) DO UPDATE SET position=7, replay_floor=0",
     [tenant],
   );
   await client.query(
-    "INSERT INTO jarvis.stream_views VALUES ($1,'upg.view:1',$2::jsonb)",
+    "INSERT INTO flecs.stream_views (tenant_id, view_key, value, position, replay_floor) VALUES ($1,'upg.view:1',$2::jsonb,7,0)",
     [tenant, JSON.stringify({ step: 2 })],
   );
   await client.query(
-    "INSERT INTO jarvis.stream_events VALUES ($1,4,'upg.view:1',NULL,$2::jsonb),($1,7,'upg.view:1',$2::jsonb,$3::jsonb)",
+    "INSERT INTO flecs.stream_events VALUES ($1,4,'upg.view:1',NULL,$2::jsonb),($1,7,'upg.view:1',$2::jsonb,$3::jsonb)",
     [tenant, JSON.stringify({ step: 1 }), JSON.stringify({ step: 2 })],
   );
   await client.query(
-    "INSERT INTO jarvis.stream_cursors (tenant_id, actor_id, view_key, cursor, visibility, position) VALUES ($1,$2,'upg.view:1',$3,1,7)",
+    "INSERT INTO flecs.stream_cursors (tenant_id, actor_id, view_key, cursor, visibility, position) VALUES ($1,$2,'upg.view:1',$3,1,7)",
     [tenant, legacy, seed.cursor],
   );
   await client.query(
-    "INSERT INTO jarvis.receipts (tenant_id, actor_id, command, key, input_hash, result_id) VALUES ($1,$2,'upg.seed',$3,$4,$5)",
+    "INSERT INTO flecs.receipts (tenant_id, actor_id, command, key, input_hash, result_id) VALUES ($1,$2,'upg.seed',$3,$4,$5)",
     [tenant, legacy, seed.receiptKey, legacyHash, entity],
   );
   await seedTree(admin, tenant, [{ actor: holder, state: '"active"' }]);
@@ -202,7 +231,7 @@ const scope = async <T>(
   try {
     await client.query("BEGIN");
     await client.query(
-      "SELECT set_config('jarvis.tenant_id',$1,true), set_config('jarvis.actor_id',$2,true)",
+      "SELECT set_config('flecs.tenant_id',$1,true), set_config('flecs.actor_id',$2,true)",
       [tenant, actor],
     );
     const result = await work(client);
@@ -217,8 +246,8 @@ const scope = async <T>(
 };
 
 /**
- * @intent After the provisioning migration is applied to a populated database, every seeded row is intact: the legacy membership arrays, the feature, the resource grant, the entity and its > 4 KB JSONB component, the stream head, view, events and cursor, and the receipt, all byte for byte, and the runtime role still sees its own membership and only its own.
- * @guards Forward-only upgrade safety (AGENTS DB rules, R5): recreating the membership policy in place and adding functions, a role and grants must not drop, rewrite or expose a live tenant's data, and ALTER POLICY must leave the actor-private restriction in force for runtime.
+ * @intent After the synthetic forward migrations are applied to a populated database, every seeded row is intact: the legacy membership arrays, the feature, the resource grant, the entity and its > 4 KB JSONB component, the stream head, view, events and cursor, and the receipt, all byte for byte, and the runtime role still sees its own membership and only its own.
+ * @guards Forward-only upgrade safety (AGENTS DB rules, R5): online index builds and forward DDL must not drop, rewrite or expose a live tenant's data, and the actor-private restriction must remain in force for runtime.
  */
 void test("the upgrade preserves every seeded row and the actor-private membership policy", async () => {
   const { admin, runtime, seed } = await upgradedDatabase();
@@ -229,69 +258,69 @@ void test("the upgrade preserves every seeded row and the actor-private membersh
   assert.deepEqual(
     (
       await admin.query<{ actor_id: string; permissions: string[] }>(
-        "SELECT actor_id, permissions FROM jarvis.memberships WHERE tenant_id=$1 ORDER BY actor_id",
+        "SELECT actor_id, permissions FROM flecs.memberships WHERE tenant_id=$1 ORDER BY actor_id",
         [tenant],
       )
     ).rows,
     [
       { actor_id: holder, permissions: ["legacy.read", "legacy.write"] },
-      { actor_id: legacy, permissions: ["invoice.create"] },
+      { actor_id: legacy, permissions: ["docs.write"] },
     ].sort((a, b) => compareUtf16(a.actor_id, b.actor_id)),
   );
   assert.equal(
     await count(
-      "SELECT count(*)::int AS n FROM jarvis.features WHERE tenant_id=$1 AND enabled",
+      "SELECT count(*)::int AS n FROM flecs.features WHERE tenant_id=$1 AND enabled",
       [tenant],
     ),
     1,
   );
   assert.equal(
     await count(
-      "SELECT count(*)::int AS n FROM jarvis.resource_grants WHERE tenant_id=$1",
+      "SELECT count(*)::int AS n FROM flecs.resource_grants WHERE tenant_id=$1",
       [tenant],
     ),
     1,
   );
   assert.equal(
     await count(
-      "SELECT count(*)::int AS n FROM jarvis.stream_events WHERE tenant_id=$1",
+      "SELECT count(*)::int AS n FROM flecs.stream_events WHERE tenant_id=$1",
       [tenant],
     ),
     2,
   );
   assert.equal(
     await count(
-      "SELECT count(*)::int AS n FROM jarvis.stream_cursors WHERE tenant_id=$1",
+      "SELECT count(*)::int AS n FROM flecs.stream_cursors WHERE tenant_id=$1",
       [tenant],
     ),
     1,
   );
   assert.equal(
     await count(
-      "SELECT count(*)::int AS n FROM jarvis.receipts WHERE tenant_id=$1 AND key=$2",
+      "SELECT count(*)::int AS n FROM flecs.receipts WHERE tenant_id=$1 AND key=$2",
       [tenant, seed.receiptKey],
     ),
     1,
   );
   const blob = await admin.query<{ length: number }>(
-    "SELECT length(value->>'externalRef') AS length FROM jarvis.components WHERE tenant_id=$1 AND entity_id=$2 AND name='LargePayload'",
+    "SELECT length(value->>'externalRef') AS length FROM flecs.components WHERE tenant_id=$1 AND entity_id=$2 AND name='LargePayload'",
     [tenant, entity],
   );
   assert.equal(blob.rows[0]?.length, largeBlob.length);
 
   await scope(runtime, tenant, legacy, async (client) => {
     const own = await client.query(
-      "SELECT actor_id, permissions FROM jarvis.memberships",
+      "SELECT actor_id, permissions FROM flecs.memberships",
     );
     assert.deepEqual(own.rows, [
-      { actor_id: legacy, permissions: ["invoice.create"] },
+      { actor_id: legacy, permissions: ["docs.write"] },
     ]);
   });
 });
 
 /**
  * @intent On the upgraded database the runtime role still writes and replays: it can update and read the seeded > 4 KB component, add entities and receipts, replay the seeded receipt, advance the stream head and cursor, and still cannot write policy tables.
- * @guards The seeded-upgrade obligation: the new grants and policies change nothing for jarvis_runtime's ordinary writes and replays on live data, and the policy tables stay write-denied.
+ * @guards The seeded-upgrade obligation: forward DDL and online indexes change nothing for flecs_runtime's ordinary writes and replays on live data, and the policy tables stay write-denied.
  */
 void test("the runtime role still writes and replays on the upgraded database", async () => {
   const { runtime, seed } = await upgradedDatabase();
@@ -304,20 +333,20 @@ void test("the runtime role still writes and replays on the upgraded database", 
     legacy,
     async (client) => {
       await client.query(
-        "UPDATE jarvis.components SET value=$3::jsonb WHERE tenant_id=$1 AND entity_id=$2 AND name='LargePayload'",
+        "UPDATE flecs.components SET value=$3::jsonb WHERE tenant_id=$1 AND entity_id=$2 AND name='LargePayload'",
         [tenant, entity, JSON.stringify({ externalRef: bigger })],
       );
       const fresh = randomUUID();
       await client.query(
-        "INSERT INTO jarvis.entities (tenant_id,id,name) VALUES ($1,$2,'After')",
+        "INSERT INTO flecs.entities (tenant_id,id,name) VALUES ($1,$2,'After')",
         [tenant, fresh],
       );
       await client.query(
-        "INSERT INTO jarvis.receipts (tenant_id, actor_id, command, key, input_hash, result_id) VALUES ($1,$2,'upg.after',$3,$4,$5)",
+        "INSERT INTO flecs.receipts (tenant_id, actor_id, command, key, input_hash, result_id) VALUES ($1,$2,'upg.after',$3,$4,$5)",
         [tenant, legacy, randomUUID(), legacyHash, fresh],
       );
       const replay = await client.query(
-        "INSERT INTO jarvis.receipts (tenant_id, actor_id, command, key, input_hash) VALUES ($1,$2,'upg.seed',$3,$4) ON CONFLICT DO NOTHING RETURNING key",
+        "INSERT INTO flecs.receipts (tenant_id, actor_id, command, key, input_hash) VALUES ($1,$2,'upg.seed',$3,$4) ON CONFLICT DO NOTHING RETURNING key",
         [tenant, legacy, seed.receiptKey, legacyHash],
       );
       assert.equal(
@@ -326,20 +355,20 @@ void test("the runtime role still writes and replays on the upgraded database", 
         "the seeded receipt replays instead of re-inserting",
       );
       await client.query(
-        "UPDATE jarvis.stream_heads SET position=position+1 WHERE tenant_id=$1",
+        "UPDATE flecs.stream_heads SET position=position+1 WHERE tenant_id=$1",
         [tenant],
       );
       await client.query(
-        "INSERT INTO jarvis.stream_cursors (tenant_id, actor_id, view_key, cursor, visibility, position) VALUES ($1,$2,'upg.view:1',$3,1,8)",
+        "INSERT INTO flecs.stream_cursors (tenant_id, actor_id, view_key, cursor, visibility, position) VALUES ($1,$2,'upg.view:1',$3,1,8)",
         [tenant, legacy, randomUUID()],
       );
       const read = await client.query<{ length: number }>(
-        "SELECT length(value->>'externalRef') AS length FROM jarvis.components WHERE tenant_id=$1 AND entity_id=$2 AND name='LargePayload'",
+        "SELECT length(value->>'externalRef') AS length FROM flecs.components WHERE tenant_id=$1 AND entity_id=$2 AND name='LargePayload'",
         [tenant, entity],
       );
       assert.equal(read.rows[0]?.length, bigger.length);
       await assert.rejects(
-        client.query("UPDATE jarvis.memberships SET permissions='{}'"),
+        client.query("UPDATE flecs.memberships SET permissions='{}'"),
         (error: unknown) => (error as { code?: string }).code === "42501",
       );
     },
@@ -349,7 +378,7 @@ void test("the runtime role still writes and replays on the upgraded database", 
 
 /**
  * @intent On the upgraded database the Superuser who was a legacy member holds the predicate, can add a managed member, leaves legacy members' permission arrays untouched, and can remove a legacy member, which also deletes that member's resource grant; a legacy member who is not a Superuser is refused.
- * @guards The migration's functions work on pre-existing data (R5): a Superuser seeded before the upgrade provisions after it, and provisioning never rewrites a legacy permission array.
+ * @guards The baseline provisioning functions work on pre-existing data after forward migrations (R5): a Superuser seeded before the forward upgrade provisions after it, and provisioning never rewrites a legacy permission array.
  */
 void test("the seeded Superuser provisions on the upgraded database", async () => {
   const { admin, runtime, seed } = await upgradedDatabase();
@@ -358,10 +387,10 @@ void test("the seeded Superuser provisions on the upgraded database", async () =
 
   await scope(runtime, tenant, legacy, async (client) => {
     await assert.rejects(
-      client.query("SELECT jarvis.security_membership_add($1::uuid)", [
+      client.query("SELECT flecs.security_membership_add($1::uuid)", [
         newcomer,
       ]),
-      (error: unknown) => (error as { code?: string }).code === "JS001",
+      (error: unknown) => (error as { code?: string }).code === "FS001",
     );
   });
   await scope(
@@ -370,21 +399,21 @@ void test("the seeded Superuser provisions on the upgraded database", async () =
     holder,
     async (client) => {
       const listed = await client.query<{ actor: string }>(
-        "SELECT actor_id::text AS actor FROM jarvis.security_superuser_actors() AS h(actor_id)",
+        "SELECT actor_id::text AS actor FROM flecs.security_superuser_actors() AS h(actor_id)",
       );
       assert.deepEqual(listed.rows, [{ actor: holder }]);
       const added = await client.query(
-        "SELECT jarvis.security_membership_add($1::uuid) AS changed",
+        "SELECT flecs.security_membership_add($1::uuid) AS changed",
         [newcomer],
       );
       assert.equal(added.rows[0]?.changed, true);
       const legacyAdd = await client.query(
-        "SELECT jarvis.security_membership_add($1::uuid) AS changed",
+        "SELECT flecs.security_membership_add($1::uuid) AS changed",
         [legacy],
       );
       assert.equal(legacyAdd.rows[0]?.changed, false);
       const removed = await client.query(
-        "SELECT jarvis.security_membership_remove($1::uuid) AS changed",
+        "SELECT flecs.security_membership_remove($1::uuid) AS changed",
         [legacy],
       );
       assert.equal(removed.rows[0]?.changed, true);
@@ -392,7 +421,7 @@ void test("the seeded Superuser provisions on the upgraded database", async () =
     true,
   );
   const rows = await admin.query<{ actor_id: string; permissions: string[] }>(
-    "SELECT actor_id, permissions FROM jarvis.memberships WHERE tenant_id=$1",
+    "SELECT actor_id, permissions FROM flecs.memberships WHERE tenant_id=$1",
     [tenant],
   );
   const byActor = new Map(
@@ -406,7 +435,7 @@ void test("the seeded Superuser provisions on the upgraded database", async () =
   );
   assert.equal(byActor.has(legacy), false);
   const grants = await admin.query(
-    "SELECT 1 FROM jarvis.resource_grants WHERE tenant_id=$1",
+    "SELECT 1 FROM flecs.resource_grants WHERE tenant_id=$1",
     [tenant],
   );
   assert.equal(
@@ -441,17 +470,17 @@ void test("the engine scenario runs on the upgraded database", async () => {
 });
 
 /**
- * @intent The migration's role block is idempotent and guarded: run against a clean name it creates a NOLOGIN, non-superuser, non-BYPASSRLS role, run again it does nothing, and run against a role that can log in, bypasses RLS or creates roles, or that belongs to or grants membership to an application role, it aborts with an error.
- * @guards The cluster-wide role (R3): re-applying on a cluster that already has it must not fail, and a pre-existing over-privileged role of that name must never silently become the owner of the definer functions. The block is the migration's own text with the role name replaced by a throwaway.
+ * @intent The baseline migration's role block is idempotent and guarded: run against a clean name it creates a NOLOGIN, non-superuser, non-BYPASSRLS role, run again it does nothing, and run against a role that can log in, bypasses RLS or creates roles, or that belongs to or grants membership to an application role, it aborts with an error.
+ * @guards The cluster-wide role (R3): re-applying on a cluster that already has it must not fail, and a pre-existing over-privileged role of that name must never silently become the owner of the definer functions. The block is the baseline migration's own text with the role name replaced by a throwaway.
  */
 void test("the role block creates once, tolerates re-runs and refuses an over-privileged role", async () => {
   const { admin } = await upgradedDatabase();
-  const sql = readMigration(provisioningMigration);
+  const sql = readMigration(baselineMigration);
   const block = /DO \$\$[\s\S]*?\n\$\$;/.exec(sql)?.[0];
-  assert.ok(block, "the migration opens with the role DO block");
-  const probeName = `jarvis_probe_${randomBytes(4).toString("hex")}`;
-  const probeBlock = block.replaceAll("jarvis_provisioner", probeName);
-  assert.ok(!probeBlock.includes("jarvis_provisioner"));
+  assert.ok(block, "the baseline migration includes the role DO block");
+  const probeName = `flecs_probe_${randomBytes(4).toString("hex")}`;
+  const probeBlock = block.replaceAll("flecs_provisioner", probeName);
+  assert.ok(!probeBlock.includes("flecs_provisioner"));
   const attributes = async () =>
     (
       await admin.query<Record<string, boolean>>(
@@ -489,9 +518,9 @@ void test("the role block creates once, tolerates re-runs and refuses an over-pr
     await admin.query(`GRANT pg_read_all_data TO ${probeName}`);
     await assert.rejects(admin.query(probeBlock), /must not be a member/);
     await admin.query(`REVOKE pg_read_all_data FROM ${probeName}`);
-    await admin.query(`GRANT ${probeName} TO jarvis_runtime`);
+    await admin.query(`GRANT ${probeName} TO flecs_runtime`);
     await assert.rejects(admin.query(probeBlock), /must not be a member/);
-    await admin.query(`REVOKE ${probeName} FROM jarvis_runtime`);
+    await admin.query(`REVOKE ${probeName} FROM flecs_runtime`);
     await admin.query(probeBlock);
   } finally {
     await admin.query(`DROP ROLE IF EXISTS ${probeName}`);

@@ -14,12 +14,12 @@ import { createEcs } from "../src/ecs/runtime";
 import { registerSecurityDefinitions } from "../src/security/data";
 
 /** Everything the integration tests of the legacy tenant tool share: pools, a tenant with a Superuser, and observations. */
-const runtimeUrl = process.env.JARVIS_RUNTIME_URL;
-const adminUrl = process.env.JARVIS_ADMIN_URL;
+const runtimeUrl = process.env.FLECS_RUNTIME_URL;
+const adminUrl = process.env.FLECS_ADMIN_URL;
 
 if (!runtimeUrl || !adminUrl) {
   throw new Error(
-    "JARVIS_RUNTIME_URL and JARVIS_ADMIN_URL are required; integration tests never skip",
+    "FLECS_RUNTIME_URL and FLECS_ADMIN_URL are required; integration tests never skip",
   );
 }
 
@@ -27,8 +27,8 @@ export const admin = new Pool({ connectionString: adminUrl, max: 4 });
 export const runtime = new Pool({ connectionString: runtimeUrl, max: 4 });
 export const urls = { adminUrl, runtimeUrl };
 export const env = {
-  JARVIS_ADMIN_URL: adminUrl,
-  JARVIS_RUNTIME_URL: runtimeUrl,
+  FLECS_ADMIN_URL: adminUrl,
+  FLECS_RUNTIME_URL: runtimeUrl,
 };
 export const managed = ["security.managed"];
 
@@ -103,7 +103,7 @@ export async function legacyTenant(
 
   if (options.seeded === false) {
     await admin.query(
-      "INSERT INTO jarvis.features (tenant_id, name, enabled) VALUES ($1,'security.enabled',true)",
+      "INSERT INTO flecs.features (tenant_id, name, enabled) VALUES ($1,'security.enabled',true)",
       [tenant],
     );
   } else {
@@ -118,7 +118,7 @@ export async function legacyTenant(
   for (const [name, permissions] of Object.entries(members)) {
     actors[name] = randomUUID();
     await admin.query(
-      "INSERT INTO jarvis.memberships (tenant_id, actor_id, permissions) VALUES ($1,$2,$3)",
+      "INSERT INTO flecs.memberships (tenant_id, actor_id, permissions) VALUES ($1,$2,$3)",
       [tenant, actors[name], [...permissions]],
     );
   }
@@ -138,7 +138,7 @@ export async function orderedTenant(
 
   for (const [at, id] of ids.entries()) {
     await admin.query(
-      "INSERT INTO jarvis.memberships (tenant_id, actor_id, permissions) VALUES ($1,$2,$3)",
+      "INSERT INTO flecs.memberships (tenant_id, actor_id, permissions) VALUES ($1,$2,$3)",
       [world.tenant, id, [...(arrays[at] ?? [])]],
     );
   }
@@ -149,7 +149,7 @@ export async function orderedTenant(
 /** The permissions of an actor's membership row, or undefined. */
 export async function membership(tenant: string, actor: string) {
   const { rows } = await admin.query<{ permissions: string[] }>(
-    "SELECT permissions FROM jarvis.memberships WHERE tenant_id=$1 AND actor_id=$2",
+    "SELECT permissions FROM flecs.memberships WHERE tenant_id=$1 AND actor_id=$2",
     [tenant, actor],
   );
   return rows[0]?.permissions;
@@ -172,7 +172,7 @@ export async function snapshot(tenant: string): Promise<string> {
 
   for (const table of tables) {
     const { rows } = await admin.query<{ rows: string }>(
-      `SELECT coalesce(md5(string_agg(t::text, '|' ORDER BY t::text)), '') AS rows FROM jarvis.${table} t WHERE tenant_id=$1`,
+      `SELECT coalesce(md5(string_agg(t::text, '|' ORDER BY t::text)), '') AS rows FROM flecs.${table} t WHERE tenant_id=$1`,
       [tenant],
     );
     counts[table] = rows[0]?.rows ?? "";
@@ -229,7 +229,7 @@ export async function addCohort(
 /** The stored components of one entity, as text: equal before and after means the tool did not touch it. */
 export async function componentsOf(tenant: string, entity: string) {
   const { rows } = await admin.query<{ name: string; value: string }>(
-    "SELECT name, value::text AS value FROM jarvis.components WHERE tenant_id=$1 AND entity_id=$2 ORDER BY name",
+    "SELECT name, value::text AS value FROM flecs.components WHERE tenant_id=$1 AND entity_id=$2 ORDER BY name",
     [tenant, entity],
   );
   return JSON.stringify(rows);

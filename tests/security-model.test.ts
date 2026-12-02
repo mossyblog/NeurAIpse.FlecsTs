@@ -117,7 +117,7 @@ void test("expiresAt must be a canonical UTC instant", () => {
 
 /**
  * @intent A choice assignment with no explicit choice, or the choice none, is rejected; so are a manual assignment that claims an approval or a request time, and an opt-in with no request time.
- * @guards The choice invariants ported from synapse.api AssignedRoleData: a membership choice must be explicit and a manual grant cannot masquerade as a pending opt-in.
+ * @guards Role assignment choice invariants: a membership choice must be explicit and a manual grant cannot masquerade as a pending opt-in.
  */
 void test("a choice assignment needs an explicit choice and consistent approval fields", () => {
   assert.ok(rejects(assignmentSchema, { kind: "choice", enabled: true }));

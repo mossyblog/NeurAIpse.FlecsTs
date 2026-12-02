@@ -5,11 +5,11 @@ import type { PermissionDeclaration, Session, SliceContext } from "../src";
 import { ensurePermission } from "../src/security/commands/catalogue";
 import type { SecurityDefinitions } from "../src/security/data";
 
-/** What the billing slice declares: the two actions the fixture's roles and ceilings talk about. */
+/** What the documents slice declares: the three actions the fixture's roles and ceilings talk about. */
 export const billingPermissions: readonly PermissionDeclaration[] = [
-  { action: "invoice.read", label: "Read invoices" },
-  { action: "invoice.save", label: "Save invoices" },
-  { action: "invoice.void", label: "Void invoices" },
+  { action: "docs.read", label: "Read documents" },
+  { action: "docs.save", label: "Save documents" },
+  { action: "docs.archive", label: "Archive documents" },
 ];
 
 /** A slice that only declares: it has no guards, no API and no routes. */
